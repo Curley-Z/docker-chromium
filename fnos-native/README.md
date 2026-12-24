@@ -114,6 +114,34 @@ fnos-native/
 
 > `app/vendor/runtime/`（约 2.1GB）与 `*.fpk` **不入库**，`.gitignore` 已排除，构建时现取。
 
+## 运行机制（生命周期）
+
+`cmd/main` 是唯一承担逻辑的脚本，其余 `cmd/*` 都是 `exec main <子命令>` 的薄壳。飞牛在安装、启动、停止、卸载各阶段调用对应子命令：
+
+| 调用 | 行为 |
+| --- | --- |
+| `install_callback` / `upgrade_callback` | `mkdir` 数据目录，尝试 `start_runtime` + `start_gateway` |
+| `start` | 见下方四步 |
+| `stop` | 停 gateway；杀 chroot 内 Chromium/Selkies；卸载 `dev/proc/sys/config` 等 bind mount；清理 socket |
+| `status` | 探测：`38200` 端口 + `app.sock` 存在，并 `curl` 网关返回 2xx/3xx 才 `exit 0`（否则 `exit 3`） |
+| `uninstall_callback` | 先 `stop`；按 `wizard_delete_data` 决定是否清空 `$TRIM_PKGVAR` |
+
+**`start` 的四步**：
+
+1. `prepare_chroot`：`mkdir` 数据目录；`mount --bind /dev /proc /sys` 进 runtime；把 `$TRIM_PKGVAR/config`
+   绑到 runtime 的 `/config`（浏览器 profile/证书落这里，持久化）；把首个数据共享目录绑到 `/downloads`；
+   拷贝 `/etc/resolv.conf`。
+2. `start_runtime`：`setsid chroot $RUNTIME /bin/bash -c 'exec /start-native.sh'`，轮询 `38200` 端口直至就绪（最长 90s）。
+3. `start_gateway`：用 `pick_python` 选解释器（优先 `/var/apps/python312/target/bin/python3`，回退系统 python3），
+   `setsid python gateway.py --socket app.sock --port 38200 --prefix /app/agentbrowser-native`，等 socket 出现。
+4. 写日志到 `$TRIM_PKGVAR/info.log` / `gateway.log` / `runtime-boot.log` / `config/.ab-native/*.log`。
+
+> 进程归属判定用 `/proc/<pid>/root` 是否指向本 runtime（避免误杀系统里其它同名进程），见 `pid_in_runtime`。
+
+**`gateway.py`** 是纯 L4 字节双向透传：监听 `app.sock`，每条连接 `open_connection` 到 `127.0.0.1:38200`，
+两个方向各起一个 `relay` 协程，任一方向结束即取消另一方向并关闭两端。不解析 HTTP，故 WebSocket / chunked /
+keep-alive 全部天然支持。
+
 ## 安装
 
 ### 方式一：应用中心手动安装（推荐）
