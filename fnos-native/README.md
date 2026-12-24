@@ -51,7 +51,7 @@
 │ 飞牛桌面 / 飞牛手机 App                                            │
 │   └─ iframe: /app/agentbrowser-native/  (ui/config 声明)           │
 └───────────────┬──────────────────────────────────────────────────┘
-                │ HTTPS  https://NAS:2465/app/agentbrowser-native/...
+                │ HTTPS  https://<NAS>/app/agentbrowser-native/...
                 ▼
 ┌──────────────────────────────────────────────────────────────────┐
 │ 飞牛网关 (trim_http_cgi / nginx)   —— 鉴权、按前缀路由              │
