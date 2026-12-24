@@ -34,6 +34,26 @@ rm -rf "$RUNTIME/var/lib/dpkg" 2>/dev/null || true
 # 其余含 ':' 或反斜杠的文件名一并扫除
 find "$RUNTIME" \( -name '*:*' -o -name '*\\*' \) -delete 2>/dev/null || true
 
+echo ">> 运行时瘦身：删除与浏览器运行无关的目录（保守版，实测不影响渲染/中文/图标）"
+# 已逐个在真机 chroot 验证（百度/政府网/知乎渲染正常、无乱码缺字）后加入。
+# 保留：usr/share/fonts（中文渲染必需）、usr/lib/chromium、usr/lib/x86_64-linux-gnu、python、terminfo。
+for d in \
+    usr/lib/firmware \
+    usr/share/perl \
+    usr/lib/git-core \
+    usr/share/wallpapers \
+    usr/share/doc \
+    usr/share/bash-completion \
+    usr/lib/apt \
+    usr/share/man \
+    usr/share/cups \
+    usr/lib/systemd \
+    usr/lib/udev \
+    usr/share/mime \
+    usr/share/i18n ; do
+    [ -e "$RUNTIME/$d" ] && rm -rf "$RUNTIME/$d" && echo "   removed $d"
+done
+
 echo ">> 绝对符号链接 -> 相对；删除悬空符号链接"
 python3 - "$RUNTIME" <<'PY'
 import os, sys
