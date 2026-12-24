@@ -20,6 +20,29 @@ GATEWAY="$APPDIR/gateway.py"
 PREFIX="/app/agentbrowser-native"
 SELKIES_PORT=38200
 
+# 跨卸载备份：停止时把需要保留的数据同步到共享目录，启动时恢复缺失项。
+# 只在检测到真实数据共享目录（挂载点）时才备份，避免污染 TRIM_DATA_SHARE_PATHS
+# 里其它非共享目录（runtime 的 /downloads 绑定仍用第一个路径）。
+PERSIST_DIRS="config"            # config 含浏览器 profile/证书；其它日志不备份
+BACKUP_HOME=""
+
+is_mountpoint () { mountpoint -q "$1" 2>/dev/null; }
+
+resolve_backup_home () {
+    # 从 TRIM_DATA_SHARE_PATHS（冒号分隔）里挑第一个“真实挂载点”作为备份目录
+    [ -n "${TRIM_DATA_SHARE_PATHS:-}" ] || return 0
+    local p
+    local IFS=':'
+    for p in $TRIM_DATA_SHARE_PATHS; do
+        [ -n "$p" ] || continue
+        if is_mountpoint "$p"; then
+            BACKUP_HOME="$p/agentbrowser-native-backup"
+            mkdir -p "$BACKUP_HOME" 2>/dev/null || true
+            return 0
+        fi
+    done
+}
+
 # Python 解释器：优先用 install_dep_apps=python312 声明的官方运行时包，
 # 其次退回宿主 python3，最后用 runtime 内自带的 python（chroot 跑网关）。
 pick_python () {
@@ -32,13 +55,50 @@ PY_BIN="$(pick_python 2>/dev/null)"
 
 mkdir -p "$VARDIR" 2>/dev/null
 
+# 日志超过 1MB 只保留最后 200 行，避免长期运行无限增长
+trim_log () {
+    [ -f "$LOG" ] || return 0
+    local size
+    size=$(wc -c < "$LOG" 2>/dev/null | tr -d '[:space:]')
+    if [ "${size:-0}" -gt 1048576 ]; then
+        tail -n 200 "$LOG" > "$LOG.tmp" 2>/dev/null && mv "$LOG.tmp" "$LOG" 2>/dev/null || rm -f "$LOG.tmp"
+    fi
+}
+
 log_msg () {
+    trim_log
     printf '%s - %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG" 2>/dev/null || true
+}
+
+# 写到飞牛界面能看到的错误提示文件（$TRIM_TEMP_LOGFILE），同时记日志
+write_user_error () {
+    [ -n "${TRIM_TEMP_LOGFILE:-}" ] && printf '%s\n' "$1" > "$TRIM_TEMP_LOGFILE" 2>/dev/null || true
+    log_msg "ERROR: $1"
+}
+
+# ---------- 数据备份（跨卸载保留）----------
+sync_data_to_app () {
+    [ -n "$BACKUP_HOME" ] && [ -d "$BACKUP_HOME" ] || return 0
+    local name
+    for name in $PERSIST_DIRS; do
+        [ -e "$VARDIR/$name" ] && continue
+        [ -e "$BACKUP_HOME/$name" ] && cp -rf "$BACKUP_HOME/$name" "$VARDIR/$name" 2>/dev/null || true
+    done
+}
+
+sync_data_from_app () {
+    [ -n "$BACKUP_HOME" ] && [ -d "$BACKUP_HOME" ] || return 0
+    local name
+    for name in $PERSIST_DIRS; do
+        [ -e "$VARDIR/$name" ] || continue
+        rm -rf "$BACKUP_HOME/$name" 2>/dev/null || true
+        cp -rf "$VARDIR/$name" "$BACKUP_HOME/$name" 2>/dev/null || true
+    done
 }
 
 # ---------- 运行时准备：数据目录挂进 chroot 的 /config，挂 /dev /proc /sys ----------
 prepare_chroot () {
-    [ -d "$RUNTIME" ] || { log_msg "runtime missing: $RUNTIME"; return 1; }
+    [ -d "$RUNTIME" ] || { write_user_error "运行时缺失: $RUNTIME（安装包不完整）"; return 1; }
     mkdir -p "$VARDIR/config" "$RUNTIME/config" "$RUNTIME/dev" "$RUNTIME/proc" "$RUNTIME/sys" 2>/dev/null
     mountpoint -q "$RUNTIME/dev"  2>/dev/null || mount --bind /dev "$RUNTIME/dev"  2>/dev/null
     mountpoint -q "$RUNTIME/proc" 2>/dev/null || mount --bind /proc "$RUNTIME/proc" 2>/dev/null
@@ -96,16 +156,31 @@ start_runtime () {
         fi
         sleep 1
     done
-    log_msg "selkies NOT ready after 90s (see runtime-boot.log / config/.ab-native/selkies.log)"
+    write_user_error "浏览器串流服务启动超时（90s 内 38200 未就绪），详见 $VARDIR/runtime-boot.log"
     return 1
+}
+
+# 兜底：清理可能残留的 chroot 内 selkies/chromium 进程（PID 丢失时也要清干净）
+kill_stale_runtime () {
+    local pids
+    pids="$(runtime_pids)"
+    [ -n "$pids" ] || return 0
+    log_msg "killing stale runtime pids: $pids"
+    for p in $pids; do kill -TERM "$p" 2>/dev/null; done
+    local c=0
+    while [ -n "$(runtime_pids)" ] && [ "$c" -lt 5 ]; do sleep 1; c=$((c+1)); done
+    for p in $(runtime_pids); do kill -KILL "$p" 2>/dev/null; done
 }
 
 stop_runtime () {
     local pids
     pids="$(runtime_pids)"
     for p in $pids; do kill -TERM "$p" 2>/dev/null; done
-    sleep 3
+    local c=0
+    while [ -n "$(runtime_pids)" ] && [ "$c" -lt 6 ]; do sleep 1; c=$((c+1)); done
     for p in $(runtime_pids); do kill -KILL "$p" 2>/dev/null; done
+    # 卸载 bind mount 前先确保进程已退出，否则 umount 会 busy
+    kill_stale_runtime
     cleanup_chroot_mounts
     log_msg "runtime stopped"
 }
@@ -116,14 +191,14 @@ gateway_alive () {
 
 start_gateway () {
     if gateway_alive; then return 0; fi
-    if [ -z "$PY_BIN" ]; then log_msg "no python interpreter found for gateway"; return 1; fi
+    if [ -z "$PY_BIN" ]; then write_user_error "未找到 Python 解释器（应随包安装 python312）"; return 1; fi
     rm -f "$SOCK" 2>/dev/null
     setsid "$PY_BIN" "$GATEWAY" --socket "$SOCK" --port "$SELKIES_PORT" --prefix "$PREFIX" >> "$VARDIR/gateway.log" 2>&1 &
     for i in $(seq 1 20); do
         [ -S "$SOCK" ] && { log_msg "gateway socket ready"; return 0; }
         sleep 1
     done
-    log_msg "gateway socket not ready"
+    write_user_error "网关 socket 未就绪（详见 $VARDIR/gateway.log）"
     return 1
 }
 
@@ -132,22 +207,31 @@ stop_gateway () {
     pids="$(pgrep -f "python3.*gateway.py --socket $SOCK" 2>/dev/null)"
     for p in $pids; do kill -TERM "$p" 2>/dev/null; done
     sleep 1
+    for p in $pids; do kill -KILL "$p" 2>/dev/null; done
     rm -f "$SOCK" 2>/dev/null
 }
 
+resolve_backup_home
+
 case "${1:-status}" in
     start)
+        sync_data_to_app
         start_runtime
+        rc_runtime=$?
         start_gateway
-        exit 0
+        rc_gateway=$?
+        [ "$rc_runtime" = 0 ] && [ "$rc_gateway" = 0 ] && exit 0
+        exit 1
         ;;
     stop)
         stop_gateway
         stop_runtime
+        sync_data_from_app
         exit 0
         ;;
     restart)
         stop_gateway; stop_runtime
+        sync_data_to_app
         start_runtime; start_gateway
         exit 0
         ;;
@@ -159,7 +243,7 @@ case "${1:-status}" in
             code=$(timeout 5 curl -s -o /dev/null -m 3 -w '%{http_code}' --unix-socket "$SOCK" "http://localhost${PREFIX}/" 2>/dev/null)
             case "$code" in 200|301|302|401|403) exit 0 ;; *) log_msg "status: socket not serving ($code)"; exit 3 ;; esac
         fi
-        log_msg "status: runtime_alive=$(pgrep -f "$RUNTIME/opt/selkies/bin/selkies" >/dev/null 2>&1 && echo y || echo n) sock=$([ -S "$SOCK" ] && echo y || echo n) -> STOP"
+        log_msg "status: runtime_alive=$(runtime_alive && echo y || echo n) sock=$([ -S "$SOCK" ] && echo y || echo n) -> STOP"
         exit 3
         ;;
     install_init|upgrade_init|config_init|uninstall_init)
@@ -167,6 +251,7 @@ case "${1:-status}" in
         ;;
     install_callback|upgrade_callback|config_callback)
         mkdir -p "$VARDIR" 2>/dev/null
+        sync_data_to_app
         start_runtime
         start_gateway
         exit 0
@@ -174,16 +259,20 @@ case "${1:-status}" in
     uninstall_callback)
         stop_gateway
         stop_runtime
-        # 按卸载向导选择处理数据（$TRIM_PKGVAR 是应用数据目录，含浏览器 profile/证书）
+        # 按卸载向导选择处理数据：删除时清运行目录 + 备份目录；保留时不动
         case "${wizard_delete_data:-false}" in
             true|yes|1|delete)
                 if [ -n "${TRIM_PKGVAR:-}" ] && [ -d "$TRIM_PKGVAR" ]; then
                     rm -rf "${TRIM_PKGVAR:?}"/* "${TRIM_PKGVAR:?}"/.[!.]* 2>/dev/null || true
                     log_msg "uninstall: data deleted ($TRIM_PKGVAR)"
                 fi
+                if [ -n "$BACKUP_HOME" ] && [ -d "$BACKUP_HOME" ]; then
+                    rm -rf "${BACKUP_HOME:?}"/* 2>/dev/null || true
+                    log_msg "uninstall: backup deleted ($BACKUP_HOME)"
+                fi
                 ;;
             *)
-                log_msg "uninstall: data kept (${TRIM_PKGVAR:-unset})"
+                log_msg "uninstall: data kept (${TRIM_PKGVAR:-unset}, backup=${BACKUP_HOME:-none})"
                 ;;
         esac
         exit 0
