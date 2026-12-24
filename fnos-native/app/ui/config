@@ -3,7 +3,7 @@
         "agentbrowser-native.Application": {
             "title": "AI 浏览器（原生）",
             "desc": "在飞牛窗口内使用的远程浏览器（原生版，不依赖 Docker）",
-            "icon": "images/icon_256.png",
+            "icon": "images/icon_{0}.png",
             "type": "iframe",
             "microApp": false,
             "protocol": "http",
