@@ -1,0 +1,20 @@
+# === 巨大的随包运行时（来自 linuxserver/chromium 镜像，约 2.1GB）===
+# 构建时从镜像重新提取，不入库
+app/vendor/
+app/vendor/runtime/
+
+# === 构建产物 ===
+*.fpk
+*.tgz
+dist/
+
+# === 临时/缓存 ===
+*.log
+*.pid
+app.sock
+tmp/
+.cache/
+
+# === 系统垃圾 ===
+.DS_Store
+Thumbs.db

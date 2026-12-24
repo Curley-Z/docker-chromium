@@ -1,0 +1,24 @@
+{
+    ".url": {
+        "agentbrowser-native.Application": {
+            "title": "AI 浏览器（原生）",
+            "desc": "在飞牛窗口内使用的远程浏览器（原生版，不依赖 Docker）",
+            "icon": "images/icon_256.png",
+            "type": "iframe",
+            "microApp": false,
+            "protocol": "http",
+            "gatewaySocket": "app.sock",
+            "gatewayPrefix": "/app/agentbrowser-native",
+            "url": "/app/agentbrowser-native/",
+            "width": 1280,
+            "height": 820,
+            "allUsers": false,
+            "control": {
+                "accessPerm": "readonly",
+                "portPerm": "hidden",
+                "pathPerm": "hidden",
+                "fullUrlPerm": "hidden"
+            }
+        }
+    }
+}

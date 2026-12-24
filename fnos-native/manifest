@@ -1,0 +1,17 @@
+appname               = agentbrowser-native
+version               = 1.0.0
+display_name          = AI 浏览器（原生版）
+desc                  = <b>AI 浏览器（原生版）</b> —— 运行在飞牛 NAS 上的远程 Chromium 浏览器，不依赖 Docker，安装即为原生应用。从飞牛桌面打开即可获得完整浏览器窗口，既能自己上网，也能作为本地 AI 代理（Agent）的网页操作载体。<br><br><b>核心功能</b><ul><li>完整浏览器体验：飞牛应用窗口内提供桌面级 Chromium，支持网页浏览、多标签、中文界面等完整功能。</li><li>原生运行、不依赖 Docker：浏览器运行时随包自带，直接在本机运行，无需拉取镜像、不占用容器资源。</li><li>为 AI 自动化而生：内置 Chrome DevTools Protocol（CDP）接口，可供本地 AI 代理连接，实现网页抓取、自动填表、点击、截图等自动化操作。</li><li>安全的访问方式：浏览器经飞牛统一网关访问，进入前需登录飞牛账号，不会把浏览器裸露在公网。</li><li>下载直达 NAS：浏览器内下载的文件直接保存到指定的 NAS 共享目录。</li></ul><b>适用场景</b><ul><li>在 NAS 上临时上网、访问内网管理页面，不占用本机资源；</li><li>给本地 AI 助手提供一个可被程序控制的真实浏览器；</li><li>需要把下载文件直接落到 NAS 存储的场合。</li></ul><b>安装说明</b><ul><li>本应用为原生包，浏览器运行时随包自带（体积较大），安装后即可使用，无需联网拉取镜像。</li><li>首次启动需要一点时间初始化浏览器运行时。</li><li>浏览器数据持久化保存，停止或重装不会丢失配置。</li></ul><b>隐私与安全</b><ul><li>浏览器 Web 界面不对外开放独立端口，统一经飞牛网关鉴权访问。</li><li>不上传任何数据到第三方服务器，完全在用户自己的 NAS 上运行。</li></ul>
+platform              = x86
+source                = thirdparty
+maintainer            = linuxserver
+maintainer_url        = https://github.com/linuxserver/docker-chromium
+distributor           = CurleyG
+desktop_uidir         = ui
+desktop_applaunchname = agentbrowser-native.Application
+service_port          = 0
+checkport             = false
+ctl_stop              = true
+os_min_version        = 1.1.3100
+install_dep_apps      = python312
+changelog             = 首个原生版本：不依赖 Docker，浏览器运行时随包自带，安装即用。

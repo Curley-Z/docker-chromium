@@ -1,0 +1,9 @@
+{
+    "defaults":
+    {
+        "run-as": "root"
+    },
+    "username": "agentbrowser-native",
+    "groupname": "agentbrowser-native",
+    "join-groups": ["render", "video", "audio"]
+}

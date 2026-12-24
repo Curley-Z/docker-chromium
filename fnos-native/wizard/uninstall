@@ -1,0 +1,21 @@
+[
+  {
+    "stepTitle": "卸载应用",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "请选择卸载时如何处理本应用的数据。浏览器运行时会随应用一起移除。"
+      },
+      {
+        "type": "radio",
+        "field": "wizard_delete_data",
+        "label": "应用数据（浏览器配置、登录态、书签等）",
+        "initValue": "false",
+        "options": [
+          { "label": "保留数据（重装后可继续使用）", "value": "false" },
+          { "label": "删除数据（不可恢复！）", "value": "true" }
+        ]
+      }
+    ]
+  }
+]

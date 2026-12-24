@@ -1,0 +1,195 @@
+#!/bin/bash
+# agentbrowser-native 生命周期脚本（原生应用，不依赖 Docker）
+#
+# 架构：把整套 chromium + Selkies + 桌面运行时（来自 linuxserver/chromium 镜像的
+# rootfs）随包放在 app/vendor/runtime/，用 chroot 在宿主机上原生运行。
+#   - chroot 进 runtime 起 Selkies（Wayland + Mesa 软件渲染，不黑屏）+ chromium
+#   - 宿主侧用 python 网关监听 app.sock，把 /app/agentbrowser-native/ 转发到 Selkies
+#
+# 需要 run-as: root（chroot + 挂载 /dev/dri 等需要 root）。
+# 数据目录 $TRIM_PKGVAR 挂进 chroot 的 /config，浏览器 profile / 证书 / 日志都在里面。
+
+set -u
+
+APPDIR="${TRIM_APPDEST:-/vol1/@appcenter/agentbrowser-native}"
+VARDIR="${TRIM_PKGVAR:-/vol1/@appdata/agentbrowser-native}"
+SOCK="$APPDIR/app.sock"
+LOG="$VARDIR/info.log"
+RUNTIME="$APPDIR/vendor/runtime"
+GATEWAY="$APPDIR/gateway.py"
+PREFIX="/app/agentbrowser-native"
+SELKIES_PORT=38200
+
+# Python 解释器：优先用 install_dep_apps=python312 声明的官方运行时包，
+# 其次退回宿主 python3，最后用 runtime 内自带的 python（chroot 跑网关）。
+pick_python () {
+    for p in /var/apps/python312/target/bin/python3 /var/apps/python311/target/bin/python3 /usr/bin/python3 /usr/local/bin/python3; do
+        [ -x "$p" ] && { printf '%s' "$p"; return 0; }
+    done
+    return 1
+}
+PY_BIN="$(pick_python 2>/dev/null)"
+
+mkdir -p "$VARDIR" 2>/dev/null
+
+log_msg () {
+    printf '%s - %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG" 2>/dev/null || true
+}
+
+# ---------- 运行时准备：数据目录挂进 chroot 的 /config，挂 /dev /proc /sys ----------
+prepare_chroot () {
+    [ -d "$RUNTIME" ] || { log_msg "runtime missing: $RUNTIME"; return 1; }
+    mkdir -p "$VARDIR/config" "$RUNTIME/config" "$RUNTIME/dev" "$RUNTIME/proc" "$RUNTIME/sys" 2>/dev/null
+    mountpoint -q "$RUNTIME/dev"  2>/dev/null || mount --bind /dev "$RUNTIME/dev"  2>/dev/null
+    mountpoint -q "$RUNTIME/proc" 2>/dev/null || mount --bind /proc "$RUNTIME/proc" 2>/dev/null
+    mountpoint -q "$RUNTIME/sys"  2>/dev/null || mount --bind /sys "$RUNTIME/sys"  2>/dev/null
+    mountpoint -q "$RUNTIME/config" 2>/dev/null || mount --bind "$VARDIR/config" "$RUNTIME/config" 2>/dev/null
+    if [ -n "${TRIM_DATA_SHARE_PATHS:-}" ]; then
+        first_share="${TRIM_DATA_SHARE_PATHS%%:*}"
+        if [ -d "$first_share" ]; then
+            mkdir -p "$RUNTIME/downloads" 2>/dev/null
+            mountpoint -q "$RUNTIME/downloads" 2>/dev/null || mount --bind "$first_share" "$RUNTIME/downloads" 2>/dev/null
+        fi
+    fi
+    cp -f /etc/resolv.conf "$RUNTIME/etc/resolv.conf" 2>/dev/null || true
+    return 0
+}
+
+cleanup_chroot_mounts () {
+    for m in config downloads dev proc sys; do
+        mountpoint -q "$RUNTIME/$m" 2>/dev/null && umount -l "$RUNTIME/$m" 2>/dev/null
+    done
+}
+
+# 判断某 pid 是否是本应用 runtime（chroot）内的进程：
+# chroot 进程的 /proc/<pid>/root 会指向 $RUNTIME（或 $RUNTIME/config 挂载点）
+pid_in_runtime () {
+    local root
+    root=$(readlink -f "/proc/$1/root" 2>/dev/null) || return 1
+    case "$root" in
+        "$RUNTIME"|"$RUNTIME"/*) return 0 ;;
+    esac
+    return 1
+}
+
+runtime_pids () {
+    # 找出命令行是 selkies/chromium 且其 root 指向本 runtime 的进程
+    local pid
+    for pid in $(pgrep -f '/opt/selkies/bin/selkies|/usr/lib/chromium/chromium' 2>/dev/null); do
+        pid_in_runtime "$pid" && printf '%s\n' "$pid"
+    done
+}
+
+runtime_alive () {
+    [ -n "$(pgrep -f '/opt/selkies/bin/selkies' 2>/dev/null | while read -r p; do pid_in_runtime "$p" && echo "$p"; done)" ]
+}
+
+start_runtime () {
+    prepare_chroot || return 1
+    if runtime_alive; then log_msg "runtime already running"; return 0; fi
+    setsid chroot "$RUNTIME" /bin/bash -c 'exec /start-native.sh' >> "$VARDIR/runtime-boot.log" 2>&1 &
+    for i in $(seq 1 90); do
+        if (exec 3<>"/dev/tcp/127.0.0.1/$SELKIES_PORT") 2>/dev/null; then
+            exec 3>&- 3<&- 2>/dev/null
+            log_msg "selkies ready on $SELKIES_PORT"
+            return 0
+        fi
+        sleep 1
+    done
+    log_msg "selkies NOT ready after 90s (see runtime-boot.log / config/.ab-native/selkies.log)"
+    return 1
+}
+
+stop_runtime () {
+    local pids
+    pids="$(runtime_pids)"
+    for p in $pids; do kill -TERM "$p" 2>/dev/null; done
+    sleep 3
+    for p in $(runtime_pids); do kill -KILL "$p" 2>/dev/null; done
+    cleanup_chroot_mounts
+    log_msg "runtime stopped"
+}
+
+gateway_alive () {
+    [ -n "$(pgrep -f "python3.*gateway.py --socket $SOCK" 2>/dev/null)" ]
+}
+
+start_gateway () {
+    if gateway_alive; then return 0; fi
+    if [ -z "$PY_BIN" ]; then log_msg "no python interpreter found for gateway"; return 1; fi
+    rm -f "$SOCK" 2>/dev/null
+    setsid "$PY_BIN" "$GATEWAY" --socket "$SOCK" --port "$SELKIES_PORT" --prefix "$PREFIX" >> "$VARDIR/gateway.log" 2>&1 &
+    for i in $(seq 1 20); do
+        [ -S "$SOCK" ] && { log_msg "gateway socket ready"; return 0; }
+        sleep 1
+    done
+    log_msg "gateway socket not ready"
+    return 1
+}
+
+stop_gateway () {
+    local pids
+    pids="$(pgrep -f "python3.*gateway.py --socket $SOCK" 2>/dev/null)"
+    for p in $pids; do kill -TERM "$p" 2>/dev/null; done
+    sleep 1
+    rm -f "$SOCK" 2>/dev/null
+}
+
+case "${1:-status}" in
+    start)
+        start_runtime
+        start_gateway
+        exit 0
+        ;;
+    stop)
+        stop_gateway
+        stop_runtime
+        exit 0
+        ;;
+    restart)
+        stop_gateway; stop_runtime
+        start_runtime; start_gateway
+        exit 0
+        ;;
+    status)
+        ok=0
+        runtime_alive || ok=1
+        [ -S "$SOCK" ] || ok=1
+        if [ "$ok" = 0 ]; then
+            code=$(timeout 5 curl -s -o /dev/null -m 3 -w '%{http_code}' --unix-socket "$SOCK" "http://localhost${PREFIX}/" 2>/dev/null)
+            case "$code" in 200|301|302|401|403) exit 0 ;; *) log_msg "status: socket not serving ($code)"; exit 3 ;; esac
+        fi
+        log_msg "status: runtime_alive=$(pgrep -f "$RUNTIME/opt/selkies/bin/selkies" >/dev/null 2>&1 && echo y || echo n) sock=$([ -S "$SOCK" ] && echo y || echo n) -> STOP"
+        exit 3
+        ;;
+    install_init|upgrade_init|config_init|uninstall_init)
+        exit 0
+        ;;
+    install_callback|upgrade_callback|config_callback)
+        mkdir -p "$VARDIR" 2>/dev/null
+        start_runtime
+        start_gateway
+        exit 0
+        ;;
+    uninstall_callback)
+        stop_gateway
+        stop_runtime
+        # 按卸载向导选择处理数据（$TRIM_PKGVAR 是应用数据目录，含浏览器 profile/证书）
+        case "${wizard_delete_data:-false}" in
+            true|yes|1|delete)
+                if [ -n "${TRIM_PKGVAR:-}" ] && [ -d "$TRIM_PKGVAR" ]; then
+                    rm -rf "${TRIM_PKGVAR:?}"/* "${TRIM_PKGVAR:?}"/.[!.]* 2>/dev/null || true
+                    log_msg "uninstall: data deleted ($TRIM_PKGVAR)"
+                fi
+                ;;
+            *)
+                log_msg "uninstall: data kept (${TRIM_PKGVAR:-unset})"
+                ;;
+        esac
+        exit 0
+        ;;
+    *)
+        echo "usage: $0 {start|stop|restart|status}" >&2
+        exit 2
+        ;;
+esac
