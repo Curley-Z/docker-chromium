@@ -16,6 +16,9 @@ VARDIR="${TRIM_PKGVAR:-/vol1/@appdata/agentbrowser-native}"
 SOCK="$APPDIR/app.sock"
 LOG="$VARDIR/info.log"
 RUNTIME="$APPDIR/vendor/runtime"
+# 归一化实路径：APPDIR 常是软链（/var/apps/<app>/target -> /vol1/@appcenter/<app>），
+# chroot 进程的 /proc/<pid>/root 指向的是物理路径，比较时两边都要归一化，否则永远匹配不上。
+RUNTIME_REAL="$(readlink -f "$RUNTIME" 2>/dev/null || echo "$RUNTIME")"
 GATEWAY="$APPDIR/gateway.py"
 PREFIX="/app/agentbrowser-native"
 SELKIES_PORT=38200
@@ -124,10 +127,11 @@ cleanup_chroot_mounts () {
 # 判断某 pid 是否是本应用 runtime（chroot）内的进程：
 # chroot 进程的 /proc/<pid>/root 会指向 $RUNTIME（或 $RUNTIME/config 挂载点）
 pid_in_runtime () {
-    local root
+    local root rt
     root=$(readlink -f "/proc/$1/root" 2>/dev/null) || return 1
+    rt="$RUNTIME_REAL"
     case "$root" in
-        "$RUNTIME"|"$RUNTIME"/*) return 0 ;;
+        "$rt"|"$rt"/*) return 0 ;;
     esac
     return 1
 }
