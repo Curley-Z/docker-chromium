@@ -27,7 +27,9 @@ fi
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 PACK_USER="${PACK_USER:-hermes-webapp}"
-IMAGE="${CHROMIUM_IMAGE:-linuxserver/chromium:latest}"
+# 基础镜像：钉到具体 digest，避免 :latest 漂移。基础包更新时【显式】改这一行的 digest 即完成升级。
+# 历史：9a0ba085…(2026-12-20, Debian13) → 0f5eaa91…(2026-12-24 更新)
+IMAGE="${CHROMIUM_IMAGE:-linuxserver/chromium@sha256:0f5eaa917f8fbe5cfbf828f7e3951668babf4d9995aa851020d9cbeda31e8bfb}"
 DELIVER_DIR="${DELIVER_DIR:-/vol2/1000/应用/飞牛fpk/agentbrowser-native}"
 
 echo ">> [1/6] 拉取上游镜像: $IMAGE"

@@ -13,9 +13,15 @@ set -u
 
 APPDIR="${TRIM_APPDEST:-/vol1/@appcenter/agentbrowser-native}"
 VARDIR="${TRIM_PKGVAR:-/vol1/@appdata/agentbrowser-native}"
+HOMEDIR="${TRIM_PKGHOME:-/vol1/@apphome/agentbrowser-native}"
 SOCK="$APPDIR/app.sock"
 LOG="$VARDIR/info.log"
-RUNTIME="$APPDIR/vendor/runtime"
+# 运行时不再随安装包：首次启动从 RUNTIME_URL 下载 tar.zst → sha256 校验 → 解压到
+# $HOMEDIR/runtime（升级保留，不重复下载）。RUNTIME_URL/RUNTIME_SHA256 默认值在打包时写入，
+# 也可运行时用同名环境变量覆盖。
+RUNTIME="$HOMEDIR/runtime"
+RUNTIME_URL="${RUNTIME_URL:-http://127.0.0.1:8899/runtime-1.0.0-3.tar.gz}"
+RUNTIME_SHA256="${RUNTIME_SHA256:-9f7a4271951c09008b98dd1a6110a7e089e0e5fcd87bb9dc46bb4c34ba9a7340}"
 # 归一化实路径：APPDIR 常是软链（/var/apps/<app>/target -> /vol1/@appcenter/<app>），
 # chroot 进程的 /proc/<pid>/root 指向的是物理路径，比较时两边都要归一化，否则永远匹配不上。
 RUNTIME_REAL="$(readlink -f "$RUNTIME" 2>/dev/null || echo "$RUNTIME")"
@@ -23,6 +29,11 @@ GATEWAY="$APPDIR/gateway.py"
 PREFIX="/app/agentbrowser-native"
 SELKIES_PORT=38200
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+# 网关回调用的 cmd/main 必须用【稳定路径】：安装首次启动时 $0 可能是临时目录
+# (/vol1/appcenter-downloads/...-tpk/cmd/main)，装完会被清理，导致休眠/唤醒调不到 cmd。
+APPNAME="${TRIM_APPNAME:-agentbrowser-native}"
+CTL="/var/apps/$APPNAME/cmd/main"
+[ -x "$CTL" ] || CTL="$SELF"
 SENTINEL="$VARDIR/.suspended"
 # 空闲休眠时长：来自飞牛「应用设置」页（wizard/config 里的 idle_minutes，单位分钟，0=关闭）。
 # 每次 cmd 被调时飞牛会把设置值作为环境变量 idle_minutes 传入，这里写入 runtime 配置供网关
@@ -206,8 +217,55 @@ runtime_alive () {
     [ -n "$(pgrep -f '/opt/selkies/bin/selkies' 2>/dev/null | while read -r p; do pid_in_runtime "$p" && echo "$p"; done)" ]
 }
 
+# 确保运行时存在：缺失则从 RUNTIME_URL 下载 tar.zst → sha256 校验 → 解压到 $HOMEDIR。
+# 幂等：已就绪直接返回。首次安装后第一次启动会触发下载（较大，日志见 runtime-boot.log）。
+ensure_runtime () {
+    if [ -f "$RUNTIME/.runtime-ok" ] && [ -x "$RUNTIME/opt/selkies/bin/selkies" ]; then return 0; fi
+    # 已解压但未打标记（如上次中断在解压后）：关键文件在即视为就绪
+    if [ -x "$RUNTIME/opt/selkies/bin/selkies" ] && [ -x "$RUNTIME/usr/lib/chromium/chromium" ]; then
+        touch "$RUNTIME/.runtime-ok" 2>/dev/null || true; return 0
+    fi
+    local blob="$APPDIR/runtime.tar.gz"
+    local tmp="$VARDIR/runtime.download"
+    if [ -f "$blob" ]; then
+        # B2：运行时以单个压缩文件随包分发，无需联网下载
+        tmp="$blob"; log_msg "ensure_runtime: use packaged blob $blob"
+    elif [ -n "${RUNTIME_URL:-}" ] && [ "$RUNTIME_URL" != "__RUNTIME_URL__" ] && [ "$RUNTIME_URL" != "" ]; then
+        log_msg "ensure_runtime: downloading $RUNTIME_URL -> $tmp"
+        if ! timeout 3600 curl -fL --retry 5 --retry-delay 3 -C - -o "$tmp" "$RUNTIME_URL" >> "$VARDIR/runtime-boot.log" 2>&1; then
+            write_user_error "运行时下载失败：$RUNTIME_URL（详见 $VARDIR/runtime-boot.log）"; return 1
+        fi
+    else
+        write_user_error "未找到运行时（包内无 runtime.tar.zst，且未配置下载地址）"; return 1
+    fi
+    if [ -n "${RUNTIME_SHA256:-}" ] && [ "$RUNTIME_SHA256" != "__RUNTIME_SHA__" ]; then
+        local got; got="$(sha256sum "$tmp" | awk '{print $1}')"
+        if [ "$got" != "$RUNTIME_SHA256" ]; then
+            write_user_error "运行时校验失败：sha256 不符（期望 $RUNTIME_SHA256 实得 $got）"
+            [ "$tmp" != "$blob" ] && rm -f "$tmp"
+            return 1
+        fi
+        log_msg "ensure_runtime: sha256 ok"
+    fi
+    mkdir -p "$RUNTIME"
+    log_msg "ensure_runtime: extracting to $HOMEDIR"
+    if ! tar -xzf "$tmp" -C "$HOMEDIR" >> "$VARDIR/runtime-boot.log" 2>&1; then
+        write_user_error "运行时解压失败（详见 $VARDIR/runtime-boot.log）"; return 1
+    fi
+    [ "$tmp" != "$blob" ] && rm -f "$tmp"
+    touch "$RUNTIME/.runtime-ok" 2>/dev/null || true
+    log_msg "ensure_runtime: ready"
+    return 0
+}
+
 start_runtime () {
     if runtime_alive; then log_msg "runtime already running"; return 0; fi
+    ensure_runtime || return 1
+    # 启动器始终以随包的最新 start-native.sh 为准（覆盖运行时包内的旧副本）
+    if [ -f "$APPDIR/start-native.sh" ]; then
+        cp -f "$APPDIR/start-native.sh" "$RUNTIME/start-native.sh" 2>/dev/null || true
+        chmod +x "$RUNTIME/start-native.sh" 2>/dev/null || true
+    fi
     prepare_chroot || return 1
     setsid chroot "$RUNTIME" /bin/bash -c 'exec /start-native.sh' >> "$VARDIR/runtime-boot.log" 2>&1 &
     for i in $(seq 1 90); do
@@ -256,7 +314,7 @@ start_gateway () {
     if gateway_alive; then return 0; fi
     if [ -z "$PY_BIN" ]; then write_user_error "未找到 Python 解释器（应随包安装 python312）"; return 1; fi
     rm -f "$SOCK" 2>/dev/null
-    setsid "$PY_BIN" "$GATEWAY" --socket "$SOCK" --port "$SELKIES_PORT" --prefix "$PREFIX" --ctl "$SELF" --idle "$IDLE_SECONDS" --idle-file "$IDLE_FILE" >> "$VARDIR/gateway.log" 2>&1 &
+    setsid "$PY_BIN" "$GATEWAY" --socket "$SOCK" --port "$SELKIES_PORT" --prefix "$PREFIX" --ctl "$CTL" --idle "$IDLE_SECONDS" --idle-file "$IDLE_FILE" >> "$VARDIR/gateway.log" 2>&1 &
     for i in $(seq 1 20); do
         [ -S "$SOCK" ] && { log_msg "gateway socket ready"; return 0; }
         sleep 1

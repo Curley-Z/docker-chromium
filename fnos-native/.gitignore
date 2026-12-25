@@ -19,3 +19,7 @@ tmp/
 .DS_Store
 Thumbs.db
 __pycache__/
+
+# B2 运行时单文件 blob（构建产物，由 prepare/blob 脚本生成，不入库）
+app/runtime.tar.gz
+app/runtime.tar.zst

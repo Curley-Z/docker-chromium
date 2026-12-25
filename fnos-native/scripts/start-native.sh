@@ -38,6 +38,7 @@ start_chromium() {
     --ozone-platform=wayland \
     --user-data-dir=/config/chromium-agent \
     --remote-debugging-port=9222 --remote-allow-origins='*' \
+    --restore-last-session \
     --lang=zh-CN --no-first-run --no-default-browser-check \
     --disable-dev-shm-usage \
     >> "$RUN/chromium.log" 2>&1 &
