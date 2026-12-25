@@ -30,6 +30,7 @@
 | 🔒 **安全访问** | 统一走飞牛网关鉴权，无独立公网端口 |
 | 💾 **数据持久化** | profile/证书/登录态存于 `$TRIM_PKGVAR`，升级重装不丢 |
 | 📥 **下载直达 NAS** | 浏览器内下载直接落到指定 NAS 共享目录 |
+| 😴 **空闲自动休眠** | 长时间无人使用时自动停掉浏览器运行时释放内存，再次打开自动唤醒；可在应用设置里调整休眠时长 |
 
 ## 为什么做成原生，而不是 Docker
 
@@ -123,7 +124,8 @@ fnos-native/
 | `install_callback` / `upgrade_callback` | `mkdir` 数据目录，尝试 `start_runtime` + `start_gateway` |
 | `start` | 见下方四步 |
 | `stop` | 停 gateway；杀 chroot 内 Chromium/Selkies；卸载 `dev/proc/sys/config` 等 bind mount；清理 socket |
-| `status` | 探测：`38200` 端口 + `app.sock` 存在，并 `curl` 网关返回 2xx/3xx 才 `exit 0`（否则 `exit 3`） |
+| `status` | 探测：`38200` 端口 + `app.sock` 存在，并 `curl` 网关返回 2xx/3xx 才 `exit 0`（否则 `exit 3`）；**空闲挂起态**（`.suspended` 存在 + 网关在）也返回 0 |
+| `suspend` / `wake` | 空闲休眠用：`suspend` 停掉运行时但保留网关；`wake` 重新拉起运行时 |
 | `uninstall_callback` | 先 `stop`；按 `wizard_delete_data` 决定是否清空 `$TRIM_PKGVAR` |
 
 **`start` 的四步**：
@@ -141,6 +143,10 @@ fnos-native/
 **`gateway.py`** 是纯 L4 字节双向透传：监听 `app.sock`，每条连接 `open_connection` 到 `127.0.0.1:38200`，
 两个方向各起一个 `relay` 协程，任一方向结束即取消另一方向并关闭两端。不解析 HTTP，故 WebSocket / chunked /
 keep-alive 全部天然支持。
+
+**空闲自动休眠**：`gateway.py` 统计当前打开的连接数；连续无人使用达到阈值（默认 10 分钟）即调用
+`cmd/main suspend` 停掉 selkies+chromium（释放内存），网关保持监听、应用对外仍在线；有新连接时先
+`wake` 拉起运行时再转发。休眠时长可在「应用中心 → 应用设置 → 空闲自动休眠」里调整（关闭 / 5 / 10 / 30 / 60 分钟）。
 
 ## 安装
 

@@ -22,6 +22,35 @@ RUNTIME_REAL="$(readlink -f "$RUNTIME" 2>/dev/null || echo "$RUNTIME")"
 GATEWAY="$APPDIR/gateway.py"
 PREFIX="/app/agentbrowser-native"
 SELKIES_PORT=38200
+SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+SENTINEL="$VARDIR/.suspended"
+# 空闲休眠时长：来自飞牛「应用设置」页（wizard/config 里的 idle_minutes，单位分钟，0=关闭）。
+# 每次 cmd 被调时飞牛会把设置值作为环境变量 idle_minutes 传入，这里写入 runtime 配置供网关
+# 热读取（网关每轮重读，无需重启即可生效）。优先级：环境变量 AGENTBROWSER_IDLE_SECONDS >
+# 设置页 idle_minutes > 已有 idle.conf > 默认 600 秒。
+IDLE_FILE="$VARDIR/idle.conf"
+IDLE_MINUTES="${idle_minutes:-}"
+# 设置页可自定义闲置分钟数：0=关闭；下限 5 分钟。太短（1–4 分钟）会与内部的“活跃判定/宽限窗口”
+# 打架（AI 操作宽限 90s、检测周期 15s），一律按 5 分钟处理，避免刚设完就被休眠或频繁启停。
+if [ -n "$IDLE_MINUTES" ] && printf '%s' "$IDLE_MINUTES" | grep -qE '^[0-9]+$'; then
+    if [ "$IDLE_MINUTES" -eq 0 ]; then
+        printf '0\n' > "$IDLE_FILE" 2>/dev/null || true
+    elif [ "$IDLE_MINUTES" -lt 5 ]; then
+        printf '%s\n' "$((5 * 60))" > "$IDLE_FILE" 2>/dev/null || true
+    else
+        printf '%s\n' "$((IDLE_MINUTES * 60))" > "$IDLE_FILE" 2>/dev/null || true
+    fi
+fi
+if [ -n "${AGENTBROWSER_IDLE_SECONDS:-}" ]; then
+    IDLE_SECONDS="$AGENTBROWSER_IDLE_SECONDS"
+elif [ -r "$IDLE_FILE" ]; then
+    IDLE_SECONDS="$(tr -d '[:space:]' < "$IDLE_FILE" 2>/dev/null)"
+else
+    IDLE_SECONDS=""
+fi
+case "${IDLE_SECONDS:-}" in
+    ''|*[!0-9]*) IDLE_SECONDS=600 ;;
+esac
 
 # 跨卸载备份：停止时把需要保留的数据同步到共享目录，启动时恢复缺失项。
 # 只在检测到真实数据共享目录（挂载点）时才备份，避免污染 TRIM_DATA_SHARE_PATHS
@@ -103,24 +132,53 @@ sync_data_from_app () {
 prepare_chroot () {
     [ -d "$RUNTIME" ] || { write_user_error "运行时缺失: $RUNTIME（安装包不完整）"; return 1; }
     mkdir -p "$VARDIR/config" "$RUNTIME/config" "$RUNTIME/dev" "$RUNTIME/proc" "$RUNTIME/sys" 2>/dev/null
-    mountpoint -q "$RUNTIME/dev"  2>/dev/null || mount --bind /dev "$RUNTIME/dev"  2>/dev/null
-    mountpoint -q "$RUNTIME/proc" 2>/dev/null || mount --bind /proc "$RUNTIME/proc" 2>/dev/null
-    mountpoint -q "$RUNTIME/sys"  2>/dev/null || mount --bind /sys "$RUNTIME/sys"  2>/dev/null
-    mountpoint -q "$RUNTIME/config" 2>/dev/null || mount --bind "$VARDIR/config" "$RUNTIME/config" 2>/dev/null
+    # 先彻底卸掉可能残留的旧 bind 挂载，再重新挂。否则 mountpoint -q 会误判为“已挂”而跳过
+    # 重挂，chroot 里就看不到 /dev、/config，chromium 会以 "/dev/null: No such file" 起不来
+    # （挂起/唤醒循环里实际踩到过）。
+    for _m in config downloads dev proc sys; do
+        if mountpoint -q "$RUNTIME/$_m" 2>/dev/null; then
+            umount "$RUNTIME/$_m" 2>/dev/null || umount -l "$RUNTIME/$_m" 2>/dev/null || true
+        fi
+    done
+    for _i in $(seq 1 25); do
+        _busy=""
+        for _m in config dev proc sys; do
+            mountpoint -q "$RUNTIME/$_m" 2>/dev/null && _busy=1
+        done
+        [ -z "$_busy" ] && break
+        sleep 0.2
+    done
+    mount --bind /dev "$RUNTIME/dev" 2>/dev/null || log_msg "prepare_chroot: bind /dev failed"
+    mount --bind /proc "$RUNTIME/proc" 2>/dev/null || log_msg "prepare_chroot: bind /proc failed"
+    mount --bind /sys "$RUNTIME/sys" 2>/dev/null || log_msg "prepare_chroot: bind /sys failed"
+    mount --bind "$VARDIR/config" "$RUNTIME/config" 2>/dev/null || log_msg "prepare_chroot: bind config failed"
     if [ -n "${TRIM_DATA_SHARE_PATHS:-}" ]; then
         first_share="${TRIM_DATA_SHARE_PATHS%%:*}"
         if [ -d "$first_share" ]; then
             mkdir -p "$RUNTIME/downloads" 2>/dev/null
-            mountpoint -q "$RUNTIME/downloads" 2>/dev/null || mount --bind "$first_share" "$RUNTIME/downloads" 2>/dev/null
+            mount --bind "$first_share" "$RUNTIME/downloads" 2>/dev/null || log_msg "prepare_chroot: bind downloads failed"
         fi
     fi
     cp -f /etc/resolv.conf "$RUNTIME/etc/resolv.conf" 2>/dev/null || true
+    mkdir -p "$RUNTIME/config/.ab-native" 2>/dev/null || true
+    [ -e "$RUNTIME/dev/null" ] || log_msg "prepare_chroot: WARN /dev/null missing in chroot"
+    [ -d "$RUNTIME/config/.ab-native" ] || log_msg "prepare_chroot: WARN /config/.ab-native missing in chroot"
     return 0
 }
 
 cleanup_chroot_mounts () {
     for m in config downloads dev proc sys; do
-        mountpoint -q "$RUNTIME/$m" 2>/dev/null && umount -l "$RUNTIME/$m" 2>/dev/null
+        if mountpoint -q "$RUNTIME/$m" 2>/dev/null; then
+            umount "$RUNTIME/$m" 2>/dev/null || umount -l "$RUNTIME/$m" 2>/dev/null || true
+        fi
+    done
+    for i in $(seq 1 25); do
+        busy=""
+        for m in config dev proc sys; do
+            mountpoint -q "$RUNTIME/$m" 2>/dev/null && busy=1
+        done
+        [ -z "$busy" ] && break
+        sleep 0.2
     done
 }
 
@@ -149,13 +207,14 @@ runtime_alive () {
 }
 
 start_runtime () {
-    prepare_chroot || return 1
     if runtime_alive; then log_msg "runtime already running"; return 0; fi
+    prepare_chroot || return 1
     setsid chroot "$RUNTIME" /bin/bash -c 'exec /start-native.sh' >> "$VARDIR/runtime-boot.log" 2>&1 &
     for i in $(seq 1 90); do
         if (exec 3<>"/dev/tcp/127.0.0.1/$SELKIES_PORT") 2>/dev/null; then
             exec 3>&- 3<&- 2>/dev/null
             log_msg "selkies ready on $SELKIES_PORT"
+            rm -f "$SENTINEL" 2>/dev/null || true
             return 0
         fi
         sleep 1
@@ -197,7 +256,7 @@ start_gateway () {
     if gateway_alive; then return 0; fi
     if [ -z "$PY_BIN" ]; then write_user_error "未找到 Python 解释器（应随包安装 python312）"; return 1; fi
     rm -f "$SOCK" 2>/dev/null
-    setsid "$PY_BIN" "$GATEWAY" --socket "$SOCK" --port "$SELKIES_PORT" --prefix "$PREFIX" >> "$VARDIR/gateway.log" 2>&1 &
+    setsid "$PY_BIN" "$GATEWAY" --socket "$SOCK" --port "$SELKIES_PORT" --prefix "$PREFIX" --ctl "$SELF" --idle "$IDLE_SECONDS" --idle-file "$IDLE_FILE" >> "$VARDIR/gateway.log" 2>&1 &
     for i in $(seq 1 20); do
         [ -S "$SOCK" ] && { log_msg "gateway socket ready"; return 0; }
         sleep 1
@@ -215,10 +274,24 @@ stop_gateway () {
     rm -f "$SOCK" 2>/dev/null
 }
 
+suspend_runtime () {
+    # 空闲挂起：停掉占内存的运行时，但网关常驻、socket 保留 → 应用对外仍在线
+    stop_runtime
+    touch "$SENTINEL" 2>/dev/null || true
+    log_msg "suspend: runtime stopped (idle); gateway stays up"
+}
+
+wake_runtime () {
+    # 按需唤醒：清除挂起标记并拉起运行时（冷启动约 20s）
+    rm -f "$SENTINEL" 2>/dev/null || true
+    start_runtime
+}
+
 resolve_backup_home
 
 case "${1:-status}" in
     start)
+        rm -f "$SENTINEL" 2>/dev/null || true
         sync_data_to_app
         start_runtime
         rc_runtime=$?
@@ -230,8 +303,17 @@ case "${1:-status}" in
     stop)
         stop_gateway
         stop_runtime
+        rm -f "$SENTINEL" 2>/dev/null || true
         sync_data_from_app
         exit 0
+        ;;
+    suspend)
+        suspend_runtime
+        exit 0
+        ;;
+    wake)
+        wake_runtime
+        exit $?
         ;;
     restart)
         stop_gateway; stop_runtime
@@ -240,6 +322,10 @@ case "${1:-status}" in
         exit 0
         ;;
     status)
+        # 挂起态：运行时按需关闭，但网关在线 → 应用仍视为运行
+        if [ -e "$SENTINEL" ] && [ -S "$SOCK" ] && gateway_alive; then
+            exit 0
+        fi
         ok=0
         runtime_alive || ok=1
         [ -S "$SOCK" ] || ok=1
@@ -255,6 +341,7 @@ case "${1:-status}" in
         ;;
     install_callback|upgrade_callback|config_callback)
         mkdir -p "$VARDIR" 2>/dev/null
+        log_msg "callback($1): idle_minutes=${idle_minutes:-unset} idle_seconds=$IDLE_SECONDS"
         sync_data_to_app
         start_runtime
         start_gateway
