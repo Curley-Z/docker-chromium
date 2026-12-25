@@ -264,7 +264,13 @@ class Hub:
                     continue
                 # 活跃判定：有“活着的”观看连接(hub.live_conns>0) = 用户在连着用 → 不休眠（不管动不动）。
                 # 半开僵尸连接（无入站字节超 STALE_CONN）不计；AI 按 CDP 流量；两者都没有满 idle 才睡。
-                if self.live_conns() > 0 or cdp_active():
+                _el = time.monotonic() - self.idle_since
+                _live = self.live_conns()
+                _cdp = (_sniffer.recent("cdp", ACTIVE_WINDOW) if _sniffer else 0.0)
+                if int(_el) % 60 < TICK:  # 约每分钟一条心跳，便于日后排查“为何没睡”
+                    log.info("[idle] elapsed=%.0fs/%ds live_conns=%d cdp_bytes=%.0f susp=%s",
+                             _el, self.idle_seconds, _live, _cdp, self.suspended)
+                if _live > 0 or _cdp > CDP_ACTIVE_BYTES:
                     self.idle_since = time.monotonic()
                     continue
                 if self.suspended:
@@ -355,7 +361,9 @@ async def handle(reader, writer, hub):
         hub.active -= 1
         if hub.active <= 0:
             hub.active = 0
-            hub.idle_since = time.monotonic()
+            # 关键：不要在这里重置 idle_since！否则每次健康探活（如应用中心约 30 秒一次的
+            # status 检查会 curl app.sock 建连又断开）都会把空闲计时清零，导致永远攒不满设定时长。
+            # idle_since 只由真实活动推进（活跃观看连接 / CDP 流量，见 idle_loop）。
 
 
 async def main():
