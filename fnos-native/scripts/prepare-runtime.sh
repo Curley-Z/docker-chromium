@@ -34,6 +34,36 @@ rm -rf "$RUNTIME/var/lib/dpkg" 2>/dev/null || true
 # 其余含 ':' 或反斜杠的文件名一并扫除
 find "$RUNTIME" \( -name '*:*' -o -name '*\\*' \) -delete 2>/dev/null || true
 
+echo ">> 精简运行时（删非必要组件，减小安装包体积、加快 install/info，避免应用中心安装超时）"
+# 注意：图标主题【不能删】——breeze 大量图标是软链指向 breeze-dark（1704 条），删 breeze-dark 会
+#       把 breeze 搞坏(缺图标)且产生大量悬空软链导致 fnOS 安装失败。故 Adwaita/breeze/breeze-dark/
+#       Breeze_Light/breeze_cursors 全部保留。
+# Chromium 语言包只留 en-US/zh-CN/zh-TW/en-GB
+if [ -d "$RUNTIME/usr/lib/chromium/locales" ]; then
+  find "$RUNTIME/usr/lib/chromium/locales" -maxdepth 1 -type f ! -name 'en-US*' ! -name 'zh-CN*' ! -name 'zh-TW*' ! -name 'en-GB*' -delete 2>/dev/null || true
+fi
+# 桌面翻译 .mo 只留 zh_CN/zh_TW/en
+find "$RUNTIME/usr/share/locale" -type f -name '*.mo' 2>/dev/null | grep -vE '/(zh_CN|zh_TW|en)/' | xargs -r rm -f 2>/dev/null || true
+# .pyc 字节码缓存
+find "$RUNTIME" -name '*.pyc' -delete 2>/dev/null || true
+# 文档 / 壁纸 / 打印 / locale 源数据
+rm -rf "$RUNTIME/usr/share/i18n" "$RUNTIME/usr/share/doc" "$RUNTIME/usr/share/wallpapers" "$RUNTIME/usr/share/cups" "$RUNTIME/usr/lib/cups" 2>/dev/null || true
+# 异体字体（保留 CJK/Emoji/西文）
+find "$RUNTIME/usr/share/fonts" -type f 2>/dev/null | grep -iE 'SignWriting|Tangut|Cuneiform|Tibetan' | xargs -r rm -f 2>/dev/null || true
+# 用不到的显卡固件（容器内不加载固件，由宿主内核负责）
+rm -rf "$RUNTIME/usr/lib/firmware/amdgpu" "$RUNTIME/usr/lib/firmware/radeon" "$RUNTIME/usr/lib/firmware/nvidia" 2>/dev/null || true
+# terminfo 精简（保留常用终端）
+if [ -d "$RUNTIME/usr/share/terminfo" ]; then
+  find "$RUNTIME/usr/share/terminfo" -type f 2>/dev/null | while IFS= read -r f; do
+    case "$(basename "$f")" in
+      xterm|xterm-256color|screen|screen-256color|tmux|tmux-256color|vt100|vt102|vt220|linux|ansi|dumb|rxvt|rxvt-unicode|alacritty|wezterm|cygwin|cons25|Eterm|konsole|konsole-256color) : ;;
+      *) rm -f "$f" ;;
+    esac
+  done
+  find "$RUNTIME/usr/share/terminfo" -type d -empty -delete 2>/dev/null || true
+fi
+echo -n "   精简后 runtime 大小: "; du -sh "$RUNTIME" 2>/dev/null | cut -f1
+
 echo ">> 绝对符号链接 -> 相对；删除悬空符号链接"
 python3 - "$RUNTIME" <<'PY'
 import os, sys
