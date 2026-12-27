@@ -23,3 +23,16 @@ __pycache__/
 # B2 运行时单文件 blob（构建产物，由 prepare/blob 脚本生成，不入库）
 app/runtime.tar.gz
 app/runtime.tar.zst
+
+# === 安全：飞牛开发者证书 / 私钥 / 签名，绝不入库 ===
+*.pem
+*.key
+*.crt
+*.cer
+*.p12
+*.pfx
+certificates/
+*_cert*
+signature.json
+META-INF/signature.json
+
