@@ -92,7 +92,6 @@
     var done = false;
     function hide() { if (done) return; done = true; hint.classList.add('hide'); }
     f.addEventListener('load', function () { layout(true); setTimeout(hide, 500); });
-    // resize 不 immediate 强排；由 layout 内部按宽度阈值决定是否重排（忽略键盘高度变化）
     window.addEventListener('resize', function () { layout(false); });
     window.addEventListener('orientationchange', function () { setTimeout(function () { layout(true); }, 350); });
     layout(true);
