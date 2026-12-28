@@ -76,7 +76,8 @@
     var f = document.getElementById('frame');
     var wrap = document.getElementById('frame-wrap');
     var hint = document.getElementById('hint');
-    var LOGICAL_MIN = 600;   // 逻辑宽度下限：需大于 chromium 最小窗口宽(~500)，避免窗口超框被裁
+    var LOGICAL_MIN = 540;   // 逻辑宽度下限：chromium 最小窗口宽实测 532 CSS（设 480 被夹到 532），
+                             // 留 8px 余量取 540，避免窗口超框被裁；同时尽量贴近手机宽度、字更大更舒适
     var lastW = 0;           // 上次用于布局的宽度，仅“宽度明显变化”时才重排
     var lastScale = 1;
 
