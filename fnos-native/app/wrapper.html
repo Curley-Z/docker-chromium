@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<!-- 关键1：viewport-fit=cover，让页面铺到刘海/圆角/系统栏区域，再配合 env(safe-area-inset-*) 让出安全区 -->
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>AI 浏览器</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; width: 100%;
+    background: #000; overflow: hidden;
+    -webkit-user-select: none; user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
+    touch-action: manipulation;
+  }
+  /* 关键2：整页用 dvh(动态视口高度) + 四边安全区内边距，
+     把浏览器串流画面精确放进“去掉 App 顶栏/底栏/系统状态栏/刘海”后的真实可见区域。
+     这样内嵌的 selkies 读到正确的 innerWidth/innerHeight，就会输出贴合手机的分辨率，不再被裁/过小。 */
+  #app {
+    position: fixed; inset: 0;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+    display: flex; flex-direction: column;
+    background: #000;
+  }
+  #frame-wrap { position: relative; flex: 1 1 auto; min-height: 0; background: #000; }
+  #frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #000; display: block; }
+  /* 连接/唤醒提示层 */
+  #hint {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    flex-direction: column; gap: 14px; color: #cfd3da; background: #000;
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 15px; z-index: 5; transition: opacity .35s ease;
+  }
+  #hint .spin {
+    width: 34px; height: 34px; border-radius: 50%;
+    border: 3px solid rgba(255,255,255,.16); border-top-color: #e0457b;
+    animation: sp .8s linear infinite;
+  }
+  @keyframes sp { to { transform: rotate(360deg); } }
+  #hint small { color: #7b828d; font-size: 12px; }
+  #hint.hide { opacity: 0; pointer-events: none; }
+</style>
+</head>
+<body>
+  <div id="app">
+    <div id="frame-wrap">
+      <iframe id="frame" src="?embed=1&amp;x=1"
+              allow="fullscreen; clipboard-read; clipboard-write; microphone; camera; gamepad"
+              allowfullscreen></iframe>
+      <div id="hint">
+        <div class="spin"></div>
+        <div>正在连接 AI 浏览器…</div>
+        <small>首次打开或已休眠时会自动唤醒，请稍候</small>
+      </div>
+    </div>
+  </div>
+<script>
+  (function () {
+    var f = document.getElementById('frame');
+    var hint = document.getElementById('hint');
+    var done = false;
+    function hide() { if (done) return; done = true; hint.classList.add('hide'); }
+    f.addEventListener('load', function () { setTimeout(hide, 400); });
+    // 兜底：若 20s 仍未 load（例如后端在唤醒），保留提示；
+    // 但遇到明显加载失败则提示重试。
+    setTimeout(function () {
+      if (!done) {
+        hint.querySelector('div:not(.spin)').textContent = '正在唤醒浏览器，请稍候…';
+      }
+    }, 6000);
+    setTimeout(function () {
+      if (!done) {
+        hint.querySelector('div:not(.spin)').textContent = '如果长时间无响应，请退出重进';
+      }
+    }, 30000);
+    // 阻止双指缩放整页（画面里的缩放交给远端/触控）
+    document.addEventListener('gesturestart', function (e) { e.preventDefault(); }, { passive: false });
+  })();
+</script>
+</body>
+</html>

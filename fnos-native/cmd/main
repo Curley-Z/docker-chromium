@@ -324,8 +324,11 @@ start_gateway () {
 }
 
 stop_gateway () {
+    # 按“进程 comm 是 python*”精确匹配，避免 pkill -f 把调用本脚本的 shell（命令行里也含 gateway.py 字样）一起杀掉。
     local pids
-    pids="$(pgrep -f "python3.*gateway.py --socket $SOCK" 2>/dev/null)"
+    pids="$(for p in $(pgrep -f "agentbrowser-native/gateway\.py --socket $SOCK" 2>/dev/null); do
+        case "$(cat /proc/$p/comm 2>/dev/null)" in python*) echo "$p";; esac
+    done)"
     for p in $pids; do kill -TERM "$p" 2>/dev/null; done
     sleep 1
     for p in $pids; do kill -KILL "$p" 2>/dev/null; done

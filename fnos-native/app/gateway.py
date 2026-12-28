@@ -37,6 +37,14 @@ log = logging.getLogger("gateway")
 BACKEND_HOST = "127.0.0.1"
 BACKEND_PORT = 38200
 
+# 手机端外壳页：顶层文档(/app/agentbrowser-native/)由网关直接返回带安全区的 wrapper.html，
+# 再用 iframe 内嵌 selkies；其余请求（含改成 /selkies/ 子树的）经路径重写后原样透传给后端。
+# 目的：解决飞牛 App 内嵌 webview 里“画面被顶栏/底栏遮挡、桌面分辨率不符手机、显示不全”的问题。
+PREFIX = b"/app/agentbrowser-native"   # 仅网关内部用于区分“顶层外壳页 vs 内嵌串流”，运行时会用 --prefix 覆盖
+WRAPPER_BYTES = b""                    # 外壳页 HTML 字节（main 里从 app/wrapper.html 读入）
+WRAPPER_DISABLED = False               # True 时退回纯透传（兼容旧行为）
+
+
 WAKE_TIMEOUT = 110      # 唤醒最长等待（覆盖 ~20s 冷启动 + 余量）
 TICK = 10               # 空闲检查周期（秒）
 
@@ -291,6 +299,38 @@ class Hub:
                 log.warning("idle loop error: %s", e)
 
 
+def _strip_query(p):
+    """去掉路径里的 query / fragment（p 为 bytes）。"""
+    for sep in (b"?", b"#"):
+        i = p.find(sep)
+        if i != -1:
+            p = p[:i]
+    return p
+
+
+def _query(p):
+    """取出路径里的 query 部分（? 之后，# 之前）；无则空 bytes。"""
+    i = p.find(b"?")
+    if i == -1:
+        return b""
+    q = p[i + 1:]
+    j = q.find(b"#")
+    if j != -1:
+        q = q[:j]
+    return q
+
+
+def _serve_wrapper(writer):
+    """返回外壳页 HTML。"""
+    body = WRAPPER_BYTES or b"<!doctype html><meta charset=utf-8><title>AI Browser</title><p>wrapper missing</p>"
+    hdr = (b"HTTP/1.1 200 OK\r\n"
+           b"Content-Type: text/html; charset=utf-8\r\n"
+           b"Cache-Control: no-cache, no-store, must-revalidate\r\n"
+           b"Content-Length: " + str(len(body)).encode() + b"\r\n"
+           b"Connection: close\r\n\r\n")
+    writer.write(hdr + body)
+
+
 async def handle(reader, writer, hub):
     hub.active += 1
     cid = id(writer)
@@ -304,6 +344,37 @@ async def handle(reader, writer, hub):
         except Exception:
             pass
     try:
+        # --- 读取首个请求的头部块，判断是“顶层外壳页”还是“内嵌串流/资源” ---
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = await reader.read(65536)
+            if not chunk:
+                break
+            buf += chunk
+            if len(buf) > 262144:  # 头部异常大，直接透传不再解析
+                break
+        head, _, rest = buf.partition(b"\r\n\r\n")
+        method_path = b""
+        try:
+            method_path = head.split(b"\r\n", 1)[0]
+        except Exception:
+            pass
+        parts = method_path.split(b" ")
+        method = parts[0] if len(parts) > 0 else b"GET"
+        path = parts[1] if len(parts) > 1 else b"/"
+
+        # 判定是否返回外壳页（不消耗已读字节，纯头部+路径解析）：
+        # 只有“根路径且【不带 embed=1】”才发外壳页；iframe 用 /?embed=1 加载，直接透传给 selkies。
+        # 这样彻底避免递归，且不需要改写任何子请求（selkies 仍在原前缀，静态资源照常）。
+        q = _query(path)
+        is_embed = b"embed=1" in q
+        is_root_doc = (
+            method == b"GET"
+            and _strip_query(path) in (PREFIX + b"/", PREFIX)
+            and not is_embed
+        )
+
+        # 后端未就绪先唤醒（两种请求都要）
         if not await hub.ensure_awake():
             try:
                 writer.write(b"HTTP/1.1 503 Service Unavailable\r\n"
@@ -312,6 +383,17 @@ async def handle(reader, writer, hub):
             except Exception:
                 pass
             return
+
+        # 根路径（非 embed）：直接返回外壳页（无需连后端）。
+        if is_root_doc and not WRAPPER_DISABLED:
+            _serve_wrapper(writer)
+            try:
+                await writer.drain()
+            except Exception:
+                pass
+            return
+
+        # 其余（含 /?embed=1 的 iframe）：连后端，原样转发（含已读字节）。
         try:
             be_reader, be_writer = await asyncio.open_connection(BACKEND_HOST, BACKEND_PORT)
         except Exception as e:
@@ -322,6 +404,11 @@ async def handle(reader, writer, hub):
                 pass
             return
 
+        be_writer.write(head + b"\r\n\r\n" + rest)
+        try:
+            await be_writer.drain()
+        except Exception:
+            pass
         async def relay_with_rx(src_reader, dst_writer):
             # 客户端→后端：任何入站字节都刷新 conn_last_rx（看门狗心跳/操作）
             try:
@@ -371,13 +458,33 @@ async def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--socket", required=True, help="unix socket path (app.sock)")
     ap.add_argument("--port", type=int, default=38200, help="backend selkies port")
-    ap.add_argument("--prefix", default="/app/agentbrowser-native")  # 仅日志用
+    ap.add_argument("--prefix", default="/app/agentbrowser-native")  # 运行期用于外壳页/子路径分流
     ap.add_argument("--ctl", default="", help="cmd/main 控制脚本路径（wake/suspend）")
     ap.add_argument("--idle", type=int, default=600, help="空闲多少秒后休眠，<=0 禁用")
     ap.add_argument("--idle-file", default="", help="空闲设置文件（每轮重读，热更新）")
     ap.add_argument("--no-cdp-sniff", action="store_true", help="禁用 CDP 流量嗅探（调试用）")
+    ap.add_argument("--no-wrapper", action="store_true", help="禁用手机外壳页，退回纯 L4 透传")
     args = ap.parse_args()
     BACKEND_PORT = args.port
+
+    global PREFIX, WRAPPER_BYTES, WRAPPER_DISABLED
+    PREFIX = args.prefix.rstrip("/").encode() or b"/app/agentbrowser-native"
+    WRAPPER_DISABLED = bool(args.no_wrapper)
+    # 读入外壳页 HTML（与本文件同目录的 wrapper.html；或 $TRIM_APPDEST/app/wrapper.html）
+    for _p in (
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "wrapper.html"),
+        os.path.join(os.environ.get("TRIM_APPDEST", ""), "app", "wrapper.html"),
+    ):
+        try:
+            if _p and os.path.isfile(_p):
+                with open(_p, "rb") as _f:
+                    WRAPPER_BYTES = _f.read()
+                break
+        except Exception:
+            pass
+    if not WRAPPER_DISABLED and not WRAPPER_BYTES:
+        log.warning("wrapper.html not found; falling back to passthrough (no mobile wrapper)")
+        WRAPPER_DISABLED = True
 
     hub = Hub(args.ctl, args.idle, args.idle_file)
     hub.reload_idle()
