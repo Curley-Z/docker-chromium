@@ -44,6 +44,18 @@ PREFIX = b"/app/agentbrowser-native"   # 仅网关内部用于区分“顶层外
 WRAPPER_BYTES = b""                    # 外壳页 HTML 字节（main 里从 app/wrapper.html 读入）
 WRAPPER_DISABLED = False               # True 时退回纯透传（兼容旧行为）
 
+# 注入到 selkies 页面(<head> 后)的脚本：强制开启“单指滑动=滚动”。
+# iOS 的 Chrome/部分 WebView 会拦截外壳页写 localStorage，导致单指滚动开关没生效；
+# 这里直接在 selkies 页面里轮询 window.webrtcInput 调 setTouchScrollMode(true)，绕开存储限制。
+IOS_TOUCH_SHIM = (
+    b"<script>/*ab-ios-touch-scroll*/(function(){"
+    b"function on(){try{var w=window.webrtcInput;if(w&&typeof w.setTouchScrollMode==='function'){w.setTouchScrollMode(true);return true;}}catch(e){}return false;}"
+    b"try{var ve=(location.origin+location.pathname).replace(/[^a-zA-Z0-9._-]/g,'_');localStorage.setItem(ve+'_touch_scroll','true');}catch(e){}"
+    b"var n=0,t=setInterval(function(){if(on()||++n>160)clearInterval(t);},250);"
+    b"document.addEventListener('DOMContentLoaded',function(){on();setTimeout(on,500);setTimeout(on,1500);setTimeout(on,3000);});"
+    b"})();</script>"
+)
+
 
 WAKE_TIMEOUT = 110      # 唤醒最长等待（覆盖 ~20s 冷启动 + 余量）
 TICK = 10               # 空闲检查周期（秒）
@@ -374,6 +386,18 @@ async def handle(reader, writer, hub):
             and not is_embed
         )
 
+        # 解析 UA：iOS 的 Chrome/WebView 常拦截外壳页写 localStorage，需在 selkies 页内注入“单指滚动”开关
+        _ua = b""
+        try:
+            for _ln in head.split(b"\r\n")[1:]:
+                if _ln.lower().startswith(b"user-agent:"):
+                    _ua = _ln.split(b":", 1)[1].strip()
+                    break
+        except Exception:
+            pass
+        _is_ios = (b"iPhone" in _ua or b"iPad" in _ua or b"iPod" in _ua
+                   or (b"Macintosh" in _ua and b"Mobile" in _ua))
+
         # 后端未就绪先唤醒（两种请求都要）
         if not await hub.ensure_awake():
             try:
@@ -392,6 +416,11 @@ async def handle(reader, writer, hub):
             except Exception:
                 pass
             return
+
+        # ?embed=1 的 selkies 页面：iOS 注入“单指滚动”脚本（其余客户端原样透传）
+        if is_embed and method == b"GET" and _is_ios:
+            if await _serve_embed_with_shim(writer, head, rest):
+                return
 
         # 其余（含 /?embed=1 的 iframe）：连后端，原样转发（含已读字节）。
         try:
@@ -451,6 +480,78 @@ async def handle(reader, writer, hub):
             # 关键：不要在这里重置 idle_since！否则每次健康探活（如应用中心约 30 秒一次的
             # status 检查会 curl app.sock 建连又断开）都会把空闲计时清零，导致永远攒不满设定时长。
             # idle_since 只由真实活动推进（活跃观看连接 / CDP 流量，见 idle_loop）。
+
+
+async def _serve_embed_with_shim(writer, req_head, req_rest):
+    """取回 selkies 页面并注入 IOS_TOUCH_SHIM（开启单指滚动）后返回；失败返回 False 交上层透传。"""
+    try:
+        be_r, be_w = await asyncio.open_connection(BACKEND_HOST, BACKEND_PORT)
+    except Exception as e:
+        log.warning("embed backend connect failed: %s", e)
+        return False
+    try:
+        lines = req_head.split(b"\r\n")
+        nh = [lines[0]]
+        for ln in lines[1:]:
+            if ln.lower().startswith(b"accept-encoding:"):
+                continue
+            nh.append(ln)
+        be_w.write(b"\r\n".join(nh) + b"\r\n\r\n" + req_rest)
+        await be_w.drain()
+        rbuf = b""
+        while b"\r\n\r\n" not in rbuf:
+            c = await be_r.read(65536)
+            if not c:
+                break
+            rbuf += c
+        rhead, _, rbody = rbuf.partition(b"\r\n\r\n")
+        clen = None
+        for ln in rhead.split(b"\r\n")[1:]:
+            if ln.lower().startswith(b"content-length:"):
+                try:
+                    clen = int(ln.split(b":", 1)[1])
+                except Exception:
+                    clen = None
+        if clen is not None:
+            while len(rbody) < clen:
+                c = await be_r.read(65536)
+                if not c:
+                    break
+                rbody += c
+        injected = False
+        if b"text/html" in rhead.lower() and b"<head" in rbody.lower():
+            i = rbody.lower().find(b"<head")
+            gt = rbody.find(b">", i)
+            if gt != -1:
+                rbody = rbody[:gt + 1] + IOS_TOUCH_SHIM + rbody[gt + 1:]
+                injected = True
+        out = [rhead.split(b"\r\n")[0]]
+        for ln in rhead.split(b"\r\n")[1:]:
+            low = ln.lower()
+            if low.startswith((b"content-length:", b"transfer-encoding:",
+                               b"connection:", b"content-encoding:")):
+                continue
+            if injected and low.startswith(b"cache-control:"):
+                continue
+            out.append(ln)
+        out.append(b"Content-Length: " + str(len(rbody)).encode())
+        if injected:
+            out.append(b"Cache-Control: no-store, no-cache, must-revalidate")
+        out.append(b"Connection: close")
+        writer.write(b"\r\n".join(out) + b"\r\n\r\n" + rbody)
+        try:
+            await writer.drain()
+        except Exception:
+            pass
+        return True
+    except Exception as e:
+        log.warning("embed touch-shim failed: %s", e)
+        return False
+    finally:
+        try:
+            be_w.close()
+        except Exception:
+            pass
 
 
 async def main():
