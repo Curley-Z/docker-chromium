@@ -6,6 +6,15 @@
 
 ---
 
+## v1.0.0-9 — 2026-12-28
+
+### 新增（手机端单指滑动 = 滚动页面）
+- 手机端此前单指拖动会被 selkies 当作“按住鼠标左键”——表现为拖拽选中文字，而不是像手机浏览器那样上下滑动翻页。
+- 修复：外壳页在 `<head>` 里把 localStorage 的 `<Ve>_touch_scroll` 写成 `true`（`Ve` = origin+pathname 清洗后的字符串，与 selkies 内部读键逻辑一致），selkies 初始化时读到后自动 `setTouchScrollMode(true)` → 单指拖动走滚动逻辑；并在 iframe load / 2.5s 后各补发一次 `postMessage({type:'setTouchScroll',value:true})` 兜底。
+- 已核对 selkies 源码：`ln = R('touch_scroll', false)`；`setTouchScrollMode(true)` 后单指拖拽走 `_twoFingerStart/_twoFingerMove`（滚动）；**短按（<250ms、位移<10px）仍走 tap → 点击**；长按 700ms = 右键菜单；鼠标不受影响。
+
+---
+
 ## v1.0.0-8 — 2026-12-28
 
 ### 修复（软键盘导致画面跳变）

@@ -47,6 +47,16 @@
   #hint small { color: #7b828d; font-size: 12px; }
   #hint.hide { opacity: 0; pointer-events: none; }
 </style>
+<script>
+  /* 提前写入“单指滚动”开关：selkies 启动时会读 localStorage 的 <Ve>_touch_scroll，
+     必须赶在 iframe 里的 selkies 脚本读取之前（放 <head> 避免竞态）。 */
+  (function () {
+    try {
+      var ve = (location.origin + location.pathname).replace(/[^a-zA-Z0-9._-]/g, '_');
+      localStorage.setItem(ve + '_touch_scroll', 'true');
+    } catch (e) {}
+  })();
+</script>
 </head>
 <body>
   <div id="app">
@@ -91,7 +101,22 @@
     }
     var done = false;
     function hide() { if (done) return; done = true; hint.classList.add('hide'); }
-    f.addEventListener('load', function () { layout(true); setTimeout(hide, 500); });
+    // 单指滑动=滚动页面（而不是拖拽选中文字）。
+    // selkies 初始化时从 localStorage 读开关 <Ve>_touch_scroll（Ve = origin+pathname 清洗后）。
+    // 外壳页与 iframe 同源同路径，直接写同一个键 → 一进页面就是“单指滚动”，且持久化。
+    function enableTouchScroll() {
+      try {
+        var ve = (location.origin + location.pathname).replace(/[^a-zA-Z0-9._-]/g, '_');
+        localStorage.setItem(ve + '_touch_scroll', 'true');
+      } catch (e) {}
+      try { f.contentWindow.postMessage({ type: 'setTouchScroll', value: true }, '*'); } catch (e) {}
+    }
+    enableTouchScroll();
+    f.addEventListener('load', function () {
+      layout(true); setTimeout(hide, 500);
+      enableTouchScroll(); setTimeout(enableTouchScroll, 800);
+    });
+    setTimeout(enableTouchScroll, 2500);
     window.addEventListener('resize', function () { layout(false); });
     window.addEventListener('orientationchange', function () { setTimeout(function () { layout(true); }, 350); });
     layout(true);
