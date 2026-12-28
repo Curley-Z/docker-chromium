@@ -7,6 +7,8 @@
 [![No Docker](https://img.shields.io/badge/runtime-native%20chroot-2ea44f)](#)
 [![CDP](https://img.shields.io/badge/AI-Chrome%20DevTools%20Protocol-orange)](#)
 
+> 📘 **完整实现/架构/改动清单/版本演进/排障** 见 [`docs/IMPLEMENTATION.md`](docs/IMPLEMENTATION.md)；逐版本变更见 [`CHANGELOG.md`](CHANGELOG.md)。
+
 ---
 
 ## 这是什么

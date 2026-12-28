@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=overlays-content">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -67,28 +67,37 @@
     var wrap = document.getElementById('frame-wrap');
     var hint = document.getElementById('hint');
     var LOGICAL_MIN = 600;   // 逻辑宽度下限：需大于 chromium 最小窗口宽(~500)，避免窗口超框被裁
+    var lastW = 0;           // 上次用于布局的宽度，仅“宽度明显变化”时才重排
+    var lastScale = 1;
 
-    function layout() {
+    function layout(force) {
       var availW = wrap.clientWidth || window.innerWidth;
       var availH = wrap.clientHeight || window.innerHeight;
       if (availW <= 0 || availH <= 0) return;
+      // 只在宽度变化时重排：软键盘弹出/收起只改变高度，不应触发重排（否则画面跳来跳去）。
+      // 宽度变化 = 旋转屏幕 / 真正改变窗口大小，才需要重新计算缩放。
+      if (!force && lastW > 0 && Math.abs(availW - lastW) < 24) {
+        return;  // 宽度没实质变化（多为键盘导致的高度变化）→ 保持上一次布局，不动
+      }
+      lastW = availW;
       // 逻辑宽度：手机窄屏用 LOGICAL_MIN 保证浏览器窗口完整；宽屏(桌面)按实际宽度不缩放
       var logicalW = Math.max(availW, LOGICAL_MIN);
       var scale = availW / logicalW;                 // 手机端<1（缩小），桌面端=1
       var logicalH = Math.round(availH / scale);      // 缩放后高度正好铺满可用高度
+      lastScale = scale;
       f.style.width  = logicalW + 'px';
       f.style.height = logicalH + 'px';
       f.style.transform = 'scale(' + scale + ')';
     }
     var done = false;
     function hide() { if (done) return; done = true; hint.classList.add('hide'); }
-    f.addEventListener('load', function () { layout(); setTimeout(hide, 500); });
-    window.addEventListener('resize', layout);
-    if (window.visualViewport) window.visualViewport.addEventListener('resize', layout);
-    window.addEventListener('orientationchange', function () { setTimeout(layout, 300); });
-    layout();
+    f.addEventListener('load', function () { layout(true); setTimeout(hide, 500); });
+    // resize 不 immediate 强排；由 layout 内部按宽度阈值决定是否重排（忽略键盘高度变化）
+    window.addEventListener('resize', function () { layout(false); });
+    window.addEventListener('orientationchange', function () { setTimeout(function () { layout(true); }, 350); });
+    layout(true);
     setTimeout(function () {
-      if (!done) { layout(); hint.querySelector('div:not(.spin)').textContent = '正在唤醒浏览器，请稍候…'; }
+      if (!done) { hint.querySelector('div:not(.spin)').textContent = '正在唤醒浏览器，请稍候…'; }
     }, 6000);
     setTimeout(function () {
       if (!done) hint.querySelector('div:not(.spin)').textContent = '如果长时间无响应，请退出重进';
