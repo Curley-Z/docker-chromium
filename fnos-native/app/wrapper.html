@@ -2,7 +2,6 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<!-- 关键1：viewport-fit=cover，让页面铺到刘海/圆角/系统栏区域，再配合 env(safe-area-inset-*) 让出安全区 -->
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -16,35 +15,34 @@
     background: #000; overflow: hidden;
     -webkit-user-select: none; user-select: none;
     -webkit-tap-highlight-color: transparent;
-    overscroll-behavior: none;
-    touch-action: manipulation;
+    overscroll-behavior: none; touch-action: manipulation;
   }
-  /* 关键2：整页用 dvh(动态视口高度) + 四边安全区内边距，
-     把浏览器串流画面精确放进“去掉 App 顶栏/底栏/系统状态栏/刘海”后的真实可见区域。
-     这样内嵌的 selkies 读到正确的 innerWidth/innerHeight，就会输出贴合手机的分辨率，不再被裁/过小。 */
+  /* 可见区 = 去掉飞牛 App 顶栏/底栏/系统栏/刘海后的真实区域 */
   #app {
     position: fixed; inset: 0;
     padding-top: env(safe-area-inset-top, 0px);
     padding-bottom: env(safe-area-inset-bottom, 0px);
     padding-left: env(safe-area-inset-left, 0px);
     padding-right: env(safe-area-inset-right, 0px);
-    display: flex; flex-direction: column;
-    background: #000;
+    background: #000; overflow: hidden;
   }
-  #frame-wrap { position: relative; flex: 1 1 auto; min-height: 0; background: #000; }
-  #frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #000; display: block; }
-  /* 连接/唤醒提示层 */
+  #frame-wrap { position: absolute; inset: 0; overflow: hidden; background: #000; }
+  /* iframe 用“固定逻辑尺寸 + CSS 等比缩放”：
+     远端 chromium 有最小窗口宽度(~500)，若直接用手机窄宽(如417)渲染，浏览器窗口会超框 → 右侧被裁。
+     故用 >=600 的逻辑宽度让浏览器窗口完整，再整体缩放到手机宽度，做到“完整不裁切”。 */
+  #frame {
+    position: absolute; top: 0; left: 0;
+    border: 0; background: #000; display: block;
+    transform-origin: top left;
+  }
   #hint {
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
     flex-direction: column; gap: 14px; color: #cfd3da; background: #000;
     font-family: -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
     font-size: 15px; z-index: 5; transition: opacity .35s ease;
   }
-  #hint .spin {
-    width: 34px; height: 34px; border-radius: 50%;
-    border: 3px solid rgba(255,255,255,.16); border-top-color: #e0457b;
-    animation: sp .8s linear infinite;
-  }
+  #hint .spin { width: 34px; height: 34px; border-radius: 50%;
+    border: 3px solid rgba(255,255,255,.16); border-top-color: #e0457b; animation: sp .8s linear infinite; }
   @keyframes sp { to { transform: rotate(360deg); } }
   #hint small { color: #7b828d; font-size: 12px; }
   #hint.hide { opacity: 0; pointer-events: none; }
@@ -53,7 +51,7 @@
 <body>
   <div id="app">
     <div id="frame-wrap">
-      <iframe id="frame" src="?embed=1&amp;x=1"
+      <iframe id="frame" src="?embed=1"
               allow="fullscreen; clipboard-read; clipboard-write; microphone; camera; gamepad"
               allowfullscreen></iframe>
       <div id="hint">
@@ -66,23 +64,35 @@
 <script>
   (function () {
     var f = document.getElementById('frame');
+    var wrap = document.getElementById('frame-wrap');
     var hint = document.getElementById('hint');
+    var LOGICAL_MIN = 600;   // 逻辑宽度下限：需大于 chromium 最小窗口宽(~500)，避免窗口超框被裁
+
+    function layout() {
+      var availW = wrap.clientWidth || window.innerWidth;
+      var availH = wrap.clientHeight || window.innerHeight;
+      if (availW <= 0 || availH <= 0) return;
+      // 逻辑宽度：手机窄屏用 LOGICAL_MIN 保证浏览器窗口完整；宽屏(桌面)按实际宽度不缩放
+      var logicalW = Math.max(availW, LOGICAL_MIN);
+      var scale = availW / logicalW;                 // 手机端<1（缩小），桌面端=1
+      var logicalH = Math.round(availH / scale);      // 缩放后高度正好铺满可用高度
+      f.style.width  = logicalW + 'px';
+      f.style.height = logicalH + 'px';
+      f.style.transform = 'scale(' + scale + ')';
+    }
     var done = false;
     function hide() { if (done) return; done = true; hint.classList.add('hide'); }
-    f.addEventListener('load', function () { setTimeout(hide, 400); });
-    // 兜底：若 20s 仍未 load（例如后端在唤醒），保留提示；
-    // 但遇到明显加载失败则提示重试。
+    f.addEventListener('load', function () { layout(); setTimeout(hide, 500); });
+    window.addEventListener('resize', layout);
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', layout);
+    window.addEventListener('orientationchange', function () { setTimeout(layout, 300); });
+    layout();
     setTimeout(function () {
-      if (!done) {
-        hint.querySelector('div:not(.spin)').textContent = '正在唤醒浏览器，请稍候…';
-      }
+      if (!done) { layout(); hint.querySelector('div:not(.spin)').textContent = '正在唤醒浏览器，请稍候…'; }
     }, 6000);
     setTimeout(function () {
-      if (!done) {
-        hint.querySelector('div:not(.spin)').textContent = '如果长时间无响应，请退出重进';
-      }
+      if (!done) hint.querySelector('div:not(.spin)').textContent = '如果长时间无响应，请退出重进';
     }, 30000);
-    // 阻止双指缩放整页（画面里的缩放交给远端/触控）
     document.addEventListener('gesturestart', function (e) { e.preventDefault(); }, { passive: false });
   })();
 </script>
