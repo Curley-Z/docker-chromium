@@ -3,6 +3,9 @@ set -u
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/config LANG=zh_CN.UTF-8 LANGUAGE=zh_CN:zh LC_ALL=zh_CN.UTF-8 TZ=Asia/Shanghai
 export XDG_RUNTIME_DIR=/config/.XDG DISPLAY=:1 PIXELFLUX_WAYLAND=true
+# 默认启用 CSS 缩放（=关闭“像素完美/HiDPI 1:1”）：客户端发较低分辨率、画布拉伸铺满，
+# 避免“输出分辨率≠显示区域”时画面被缩成一条（安卓网页桌面小窗、部分浏览器会遇到）。
+export SELKIES_USE_CSS_SCALING=true
 export SELKIES_ENCODER=h264enc,h265enc,vp8enc,vp9enc,av1enc,jpeg
 export SELKIES_ENABLE_BASIC_AUTH=false SELKIES_ALLOWED_ORIGINS='*' SELKIES_RATE_CONTROL_MODE=crf,cbr
 export SUBFOLDER=/app/agentbrowser-native/ TITLE="AI 浏览器"
