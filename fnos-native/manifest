@@ -14,4 +14,4 @@ checkport             = false
 ctl_stop              = true
 os_min_version        = 1.1.3100
 install_dep_apps      = python312
-changelog             = 手机/平板端适配增强：① 单指滑动=滚动在 iOS 的 Chrome 等浏览器也能自动生效（此前仅部分浏览器）；② 网页/应用以“窗口”方式打开（平板横屏、飞牛网页桌面）时，远端浏览器窗口自动最大化铺满，比例不再错位。桌面端不受影响。
+changelog             = 手机/平板端修复：iOS 的 Chrome 等浏览器里「单指滑动=滚动页面」现在也能自动生效（此前仅 Safari 等部分浏览器可用）。桌面端与安卓 App 表现不变。

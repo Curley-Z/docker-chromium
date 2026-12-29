@@ -14,7 +14,7 @@ mkdir -p /config/.XDG /config/ssl "$RUN" /config/.config/labwc
 # --wm-buttons 最小化/最大化/关闭按钮。桌面/应用二选一保持应用单独运行。
 /usr/bin/selkies session --runtime-dir=/config/.XDG \
   --session="bash /defaults/startwm.sh" --wayland-session="bash /defaults/startwm_wayland.sh" \
-  --wm --wm-maximize=true --wm-buttons=minimize,maximize,close \
+  --wm --wm-buttons=minimize,maximize,close \
   --public --port=38200 --https-port=38201 \
   --https-cert=/config/ssl/cert.pem --https-key=/config/ssl/cert.key > "$RUN/selkies.log" 2>&1 &
 SELKIES_PID=$!

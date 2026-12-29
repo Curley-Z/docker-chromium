@@ -8,9 +8,8 @@
 
 ## v1.0.0-11 — 2026-12-28
 
-### 修复（移动/平板端两个场景）
+### 修复（移动端）
 - **iOS 的 Chrome 等浏览器单指滑动没生效**：这些 WebView 常拦截外壳页写 localStorage，导致“单指滚动”开关没传进去。改为在 selkies 页面内注入脚本，轮询 `window.webrtcInput.setTouchScrollMode(true)` 强制开启（仅 iOS UA 注入，安卓/桌面不受影响）。
-- **以“窗口”方式打开时比例错位**（平板横屏、飞牛网页桌面里应用窗口）：远端 chromium 窗口未随屏幕分辨率重新铺满，画面缩在中间。给 selkies 加 `--wm-maximize=true`，应用窗口始终最大化铺满。
 - 桌面端与安卓 App（全屏）表现不变。
 
 ---
