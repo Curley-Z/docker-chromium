@@ -34,6 +34,11 @@ SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
 APPNAME="${TRIM_APPNAME:-agentbrowser-native}"
 CTL="/var/apps/$APPNAME/cmd/main"
 [ -x "$CTL" ] || CTL="$SELF"
+# 安全（上架整改）：运行时改由 systemd 沙箱启动（RootDirectory+非root+PrivateDevices+ProtectProc），
+# 不再用 root chroot + bind 宿主 /dev /proc /sys。
+SYSTEMD_UNIT="agentbrowser-native-runtime"
+RUNAS_UID=65534
+RUNAS_GID=65534
 SENTINEL="$VARDIR/.suspended"
 # 空闲休眠时长：来自飞牛「应用设置」页（wizard/config 里的 idle_minutes，单位分钟，0=关闭）。
 # 每次 cmd 被调时飞牛会把设置值作为环境变量 idle_minutes 传入，这里写入 runtime 配置供网关
@@ -139,58 +144,22 @@ sync_data_from_app () {
     done
 }
 
-# ---------- 运行时准备：数据目录挂进 chroot 的 /config，挂 /dev /proc /sys ----------
+# ---------- 运行时准备：只用 systemd BindPaths 提供 /config；/dev、/proc 由 systemd 沙箱提供 ----------
 prepare_chroot () {
     [ -d "$RUNTIME" ] || { write_user_error "运行时缺失: $RUNTIME（安装包不完整）"; return 1; }
-    mkdir -p "$VARDIR/config" "$RUNTIME/config" "$RUNTIME/dev" "$RUNTIME/proc" "$RUNTIME/sys" 2>/dev/null
-    # 先彻底卸掉可能残留的旧 bind 挂载，再重新挂。否则 mountpoint -q 会误判为“已挂”而跳过
-    # 重挂，chroot 里就看不到 /dev、/config，chromium 会以 "/dev/null: No such file" 起不来
-    # （挂起/唤醒循环里实际踩到过）。
-    for _m in config downloads dev proc sys; do
-        if mountpoint -q "$RUNTIME/$_m" 2>/dev/null; then
-            umount "$RUNTIME/$_m" 2>/dev/null || umount -l "$RUNTIME/$_m" 2>/dev/null || true
-        fi
-    done
-    for _i in $(seq 1 25); do
-        _busy=""
-        for _m in config dev proc sys; do
-            mountpoint -q "$RUNTIME/$_m" 2>/dev/null && _busy=1
-        done
-        [ -z "$_busy" ] && break
-        sleep 0.2
-    done
-    mount --bind /dev "$RUNTIME/dev" 2>/dev/null || log_msg "prepare_chroot: bind /dev failed"
-    mount --bind /proc "$RUNTIME/proc" 2>/dev/null || log_msg "prepare_chroot: bind /proc failed"
-    mount --bind /sys "$RUNTIME/sys" 2>/dev/null || log_msg "prepare_chroot: bind /sys failed"
-    mount --bind "$VARDIR/config" "$RUNTIME/config" 2>/dev/null || log_msg "prepare_chroot: bind config failed"
-    if [ -n "${TRIM_DATA_SHARE_PATHS:-}" ]; then
-        first_share="${TRIM_DATA_SHARE_PATHS%%:*}"
-        if [ -d "$first_share" ]; then
-            mkdir -p "$RUNTIME/downloads" 2>/dev/null
-            mount --bind "$first_share" "$RUNTIME/downloads" 2>/dev/null || log_msg "prepare_chroot: bind downloads failed"
-        fi
-    fi
+    mkdir -p "$VARDIR/config/.ab-native" 2>/dev/null || true
     cp -f /etc/resolv.conf "$RUNTIME/etc/resolv.conf" 2>/dev/null || true
-    mkdir -p "$RUNTIME/config/.ab-native" 2>/dev/null || true
-    [ -e "$RUNTIME/dev/null" ] || log_msg "prepare_chroot: WARN /dev/null missing in chroot"
-    [ -d "$RUNTIME/config/.ab-native" ] || log_msg "prepare_chroot: WARN /config/.ab-native missing in chroot"
+    # 首次把 config 归给非 root 运行用户（浏览器/串流以该用户运行）
+    if [ ! -e "$VARDIR/.config-chown-ok" ]; then
+        chown -R "$RUNAS_UID:$RUNAS_GID" "$VARDIR/config" 2>/dev/null || true
+        touch "$VARDIR/.config-chown-ok" 2>/dev/null || true
+    fi
     return 0
 }
 
 cleanup_chroot_mounts () {
-    for m in config downloads dev proc sys; do
-        if mountpoint -q "$RUNTIME/$m" 2>/dev/null; then
-            umount "$RUNTIME/$m" 2>/dev/null || umount -l "$RUNTIME/$m" 2>/dev/null || true
-        fi
-    done
-    for i in $(seq 1 25); do
-        busy=""
-        for m in config dev proc sys; do
-            mountpoint -q "$RUNTIME/$m" 2>/dev/null && busy=1
-        done
-        [ -z "$busy" ] && break
-        sleep 0.2
-    done
+    # 安全整改后不再做宿主 bind 挂载；保留兼容旧调用
+    return 0
 }
 
 # 判断某 pid 是否是本应用 runtime（chroot）内的进程：
@@ -214,6 +183,7 @@ runtime_pids () {
 }
 
 runtime_alive () {
+    systemctl is-active --quiet "$SYSTEMD_UNIT" 2>/dev/null && return 0
     [ -n "$(pgrep -f '/opt/selkies/bin/selkies' 2>/dev/null | while read -r p; do pid_in_runtime "$p" && echo "$p"; done)" ]
 }
 
@@ -258,6 +228,18 @@ ensure_runtime () {
     return 0
 }
 
+ensure_runtime_perm () {
+    [ -e "$RUNTIME/.perm-ok" ] && return 0
+    log_msg "ensure_runtime_perm: chmod runtime a+rX (first run)..."
+    local d
+    for d in usr opt lib lib64 bin sbin etc; do
+        [ -e "$RUNTIME/$d" ] && chmod -R a+rX "$RUNTIME/$d" 2>/dev/null
+    done
+    chmod a+rX "$RUNTIME"/*.sh 2>/dev/null || true
+    touch "$RUNTIME/.perm-ok" 2>/dev/null || true
+    log_msg "ensure_runtime_perm: done"
+}
+
 start_runtime () {
     if runtime_alive; then log_msg "runtime already running"; return 0; fi
     ensure_runtime || return 1
@@ -267,7 +249,26 @@ start_runtime () {
         chmod +x "$RUNTIME/start-native.sh" 2>/dev/null || true
     fi
     prepare_chroot || return 1
-    setsid chroot "$RUNTIME" /bin/bash -c 'exec /start-native.sh' >> "$VARDIR/runtime-boot.log" 2>&1 &
+    ensure_runtime_perm
+    # 安全：用 systemd 沙箱启动 runtime（非 root + 私有最小 /dev + 私有 /proc + chroot），
+    # 不再由 root 直接 chroot 并 bind 宿主 /dev /proc /sys。
+    systemctl reset-failed "$SYSTEMD_UNIT" 2>/dev/null || true
+    local bp="BindPaths=$VARDIR/config:/config"
+    if [ -n "${TRIM_DATA_SHARE_PATHS:-}" ]; then
+        local fs="${TRIM_DATA_SHARE_PATHS%%:*}"
+        if [ -d "$fs" ]; then
+            mkdir -p "$RUNTIME/downloads" 2>/dev/null
+            bp="$bp $fs:/downloads"
+        fi
+    fi
+    systemd-run --unit="$SYSTEMD_UNIT" --collect \
+        -p "RootDirectory=$RUNTIME" \
+        -p "User=$RUNAS_UID" -p "Group=$RUNAS_GID" \
+        -p PrivateDevices=yes -p PrivateTmp=yes \
+        -p ProtectProc=invisible -p ProcSubset=pid \
+        -p ProtectSystem=strict -p ProtectHome=yes \
+        -p "$bp" \
+        /start-native.sh >> "$VARDIR/runtime-boot.log" 2>&1
     for i in $(seq 1 90); do
         if (exec 3<>"/dev/tcp/127.0.0.1/$SELKIES_PORT") 2>/dev/null; then
             exec 3>&- 3<&- 2>/dev/null
@@ -294,6 +295,8 @@ kill_stale_runtime () {
 }
 
 stop_runtime () {
+    systemctl stop "$SYSTEMD_UNIT" 2>/dev/null || true
+    systemctl reset-failed "$SYSTEMD_UNIT" 2>/dev/null || true
     local pids
     pids="$(runtime_pids)"
     for p in $pids; do kill -TERM "$p" 2>/dev/null; done

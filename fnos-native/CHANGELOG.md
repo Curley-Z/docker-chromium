@@ -1,3 +1,13 @@
+## v1.0.1 — 2026-01-01
+
+### 安全加固（上架整改）
+- 浏览器运行时改为**非 root**（uid nobody）在 **systemd 沙箱**中运行：`RootDirectory` 进自包含运行时、`PrivateDevices` 私有最小 /dev、`ProtectProc`/`ProcSubset` 私有 /proc、`ProtectSystem=strict`；不再由 root 直接 chroot 并 bind 宿主 /dev /proc /sys。
+- chromium **不再使用 `--no-sandbox`**（改用 user namespace 沙箱）；纯软件渲染（llvmpipe），不依赖 /dev/dri，任何机器可用。
+- Selkies 仅绑定 `127.0.0.1:38200`（loopback），关闭 `--public` 与 38201 HTTPS；**不对外暴露任何端口**，只经飞牛统一网关 app.sock 访问。
+- 空闲休眠/唤醒、下载直达 NAS、外壳页手机适配等原有功能保持；`/downloads` 仍绑定共享目录。
+
+---
+
 # 更新日志（Changelog）
 
 > 记录每个版本的新增 / 修改 / 修复，方便回溯"改了什么"。
