@@ -37,8 +37,9 @@ CTL="/var/apps/$APPNAME/cmd/main"
 # 安全（上架整改）：运行时改由 systemd 沙箱启动（RootDirectory+非root+PrivateDevices+ProtectProc），
 # 不再用 root chroot + bind 宿主 /dev /proc /sys。
 SYSTEMD_UNIT="agentbrowser-native-runtime"
-RUNAS_UID=65534
-RUNAS_GID=65534
+# 浏览器/串流以【应用自身用户】运行：非 root，且能访问本应用的共享目录(/downloads)。
+RUNAS_UID="$(id -u "$APPNAME" 2>/dev/null || echo 65534)"
+RUNAS_GID="$(id -g "$APPNAME" 2>/dev/null || echo 65534)"
 SENTINEL="$VARDIR/.suspended"
 # 空闲休眠时长：来自飞牛「应用设置」页（wizard/config 里的 idle_minutes，单位分钟，0=关闭）。
 # 每次 cmd 被调时飞牛会把设置值作为环境变量 idle_minutes 传入，这里写入 runtime 配置供网关
@@ -150,9 +151,9 @@ prepare_chroot () {
     mkdir -p "$VARDIR/config/.ab-native" 2>/dev/null || true
     cp -f /etc/resolv.conf "$RUNTIME/etc/resolv.conf" 2>/dev/null || true
     # 首次把 config 归给非 root 运行用户（浏览器/串流以该用户运行）
-    if [ ! -e "$VARDIR/.config-chown-ok" ]; then
+    if [ ! -e "$VARDIR/.config-chown-ok-$RUNAS_UID" ]; then
         chown -R "$RUNAS_UID:$RUNAS_GID" "$VARDIR/config" 2>/dev/null || true
-        touch "$VARDIR/.config-chown-ok" 2>/dev/null || true
+        touch "$VARDIR/.config-chown-ok-$RUNAS_UID" 2>/dev/null || true
     fi
     return 0
 }
@@ -240,8 +241,35 @@ ensure_runtime_perm () {
     log_msg "ensure_runtime_perm: done"
 }
 
+resolve_share () {
+    local s="${TRIM_DATA_SHARE_PATHS%%:*}"
+    if [ -n "$s" ] && [ -d "$s" ]; then printf '%s' "$s"; return 0; fi
+    for s in /vol*/@appshare/"$APPNAME"; do
+        [ -d "$s" ] && { printf '%s' "$s"; return 0; }
+    done
+    return 1
+}
+
+runtime_matches () {
+    # 单元在跑，且：主进程 uid == 应用用户(RUNAS_UID)；若存在共享目录则已绑定 /downloads
+    local pid uid bp
+    pid="$(systemctl show "$SYSTEMD_UNIT" -p MainPID --value 2>/dev/null)"
+    [ -n "$pid" ] && [ "$pid" != "0" ] || return 1
+    uid="$(ps -o uid= -p "$pid" 2>/dev/null | tr -d ' ')"
+    [ "${uid:-x}" = "$RUNAS_UID" ] || return 1
+    if [ -n "$(resolve_share)" ]; then
+        bp="$(systemctl show "$SYSTEMD_UNIT" -p BindPaths --value 2>/dev/null)"
+        printf '%s' "$bp" | grep -q '/downloads' || return 1
+    fi
+    return 0
+}
+
 start_runtime () {
-    if runtime_alive; then log_msg "runtime already running"; return 0; fi
+    if runtime_alive; then
+        if runtime_matches; then log_msg "runtime already running"; return 0; fi
+        log_msg "runtime alive but mismatch (uid/downloads) -> restart"
+        stop_runtime
+    fi
     ensure_runtime || return 1
     # 启动器始终以随包的最新 start-native.sh 为准（覆盖运行时包内的旧副本）
     if [ -f "$APPDIR/start-native.sh" ]; then
@@ -254,12 +282,11 @@ start_runtime () {
     # 不再由 root 直接 chroot 并 bind 宿主 /dev /proc /sys。
     systemctl reset-failed "$SYSTEMD_UNIT" 2>/dev/null || true
     local bp="BindPaths=$VARDIR/config:/config"
-    if [ -n "${TRIM_DATA_SHARE_PATHS:-}" ]; then
-        local fs="${TRIM_DATA_SHARE_PATHS%%:*}"
-        if [ -d "$fs" ]; then
-            mkdir -p "$RUNTIME/downloads" 2>/dev/null
-            bp="$bp $fs:/downloads"
-        fi
+    local sh=""
+    sh="$(resolve_share || true)"
+    if [ -n "$sh" ] && [ -d "$sh" ]; then
+        mkdir -p "$RUNTIME/downloads" 2>/dev/null
+        bp="$bp $sh:/downloads"
     fi
     systemd-run --unit="$SYSTEMD_UNIT" --collect \
         -p "RootDirectory=$RUNTIME" \
