@@ -14,4 +14,4 @@ checkport             = false
 ctl_stop              = true
 os_min_version        = 1.1.3100
 install_dep_apps      = python312
-changelog             = 修复启动问题：个别环境下应用启动后一直显示“启动中”、浏览器入口打不开；现在可正常启动并打开浏览器。
+changelog             = 修复个别环境下应用启动后卡“启动中”、入口打不开的问题；并在有显卡的机器上自动启用硬件加速（无显卡自动软件渲染，任何机器可用）。

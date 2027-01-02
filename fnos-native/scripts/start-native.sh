@@ -7,7 +7,15 @@ set -u
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/config LANG=zh_CN.UTF-8 LANGUAGE=zh_CN:zh LC_ALL=zh_CN.UTF-8 TZ=Asia/Shanghai
 export XDG_RUNTIME_DIR=/config/.XDG DISPLAY=:1 PIXELFLUX_WAYLAND=true
-export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
+# 渲染：有 GPU render 节点就用硬件加速；没有则纯软件(llvmpipe)，任何机器都能用。
+if ls /dev/dri/renderD* >/dev/null 2>&1; then
+  unset LIBGL_ALWAYS_SOFTWARE 2>/dev/null || true
+  unset GALLIUM_DRIVER 2>/dev/null || true
+  RENDER_MODE=gpu
+else
+  export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
+  RENDER_MODE=software
+fi
 # 默认启用 CSS 缩放（=关闭“像素完美/HiDPI 1:1”）：客户端发较低分辨率、画布拉伸铺满。
 export SELKIES_USE_CSS_SCALING=true
 export SELKIES_ENCODER=h264enc,h265enc,vp8enc,vp9enc,av1enc,jpeg
@@ -15,6 +23,7 @@ export SELKIES_ENABLE_BASIC_AUTH=false SELKIES_ALLOWED_ORIGINS='*' SELKIES_RATE_
 export SUBFOLDER=/app/agentbrowser-native/ TITLE="AI 浏览器"
 RUN=/config/.ab-native
 mkdir -p /config/.XDG "$RUN" /config/.config/labwc /config/chromium-agent 2>/dev/null
+echo "$RENDER_MODE" > "$RUN/render.mode" 2>/dev/null || true
 
 # 安全：只绑 loopback（127.0.0.1:38200），仅由飞牛统一网关 app.sock 访问；不开 --https-port。
 # --wm 启用 selkies 内置窗口管理器，窗口才有标题栏/正常尺寸。

@@ -2,6 +2,7 @@
 
 ### 修复
 - 修复全新安装/部分环境下运行时无法启动（退出码 1、网关 404、App Center 卡在 starting）的问题：首次启动递归放行整个运行时目录权限（含根目录），非 root 服务可正常进入。
+- 自动识别 GPU：有 `/dev/dri` render 节点则带入沙箱并授权（DeviceAllow + render 组）用硬件加速；无 GPU 自动回落纯软件(llvmpipe)，任何机器都能用。
 - Selkies 限定 `--addr=127.0.0.1` 绑定，避免 localhost/IPv6 绑定异常；放宽 ProtectSystem 使 /run 可写，修复 DBus/Wayland 初始化；启动失败时快速报错不再长时间停留 starting。
 
 ---

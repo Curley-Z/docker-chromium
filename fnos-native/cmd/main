@@ -286,6 +286,19 @@ start_runtime () {
         mkdir -p "$RUNTIME/downloads" 2>/dev/null
         bp="$bp $sh:/downloads"
     fi
+    # 有 GPU（存在 render 节点）就把它带进沙箱用硬件加速；否则纯软件（任何机器都能用）。
+    local gpup=()
+    local gpu_render gpu_card
+    gpu_render="$(ls /dev/dri/renderD* 2>/dev/null | head -1)"
+    gpu_card="$(ls /dev/dri/card* 2>/dev/null | head -1)"
+    if [ -n "$gpu_render" ]; then
+        bp="$bp /dev/dri:/dev/dri"
+        gpup=(-p "SupplementaryGroups=render video" -p "DeviceAllow=$gpu_render rw")
+        [ -n "$gpu_card" ] && gpup+=(-p "DeviceAllow=$gpu_card rw")
+        log_msg "gpu: $gpu_render detected -> hardware rendering"
+    else
+        log_msg "gpu: none -> software rendering"
+    fi
     systemd-run --unit="$SYSTEMD_UNIT" --collect \
         -p "RootDirectory=$RUNTIME" \
         -p "User=$RUNAS_UID" -p "Group=$RUNAS_GID" \
@@ -293,6 +306,7 @@ start_runtime () {
         -p ProtectProc=invisible -p ProcSubset=pid \
         -p ProtectSystem=full -p ProtectHome=yes \
         -p "$bp" \
+        "${gpup[@]}" \
         /start-native.sh >> "$VARDIR/runtime-boot.log" 2>&1
     for i in $(seq 1 90); do
         if systemctl is-failed --quiet "$SYSTEMD_UNIT" 2>/dev/null; then
