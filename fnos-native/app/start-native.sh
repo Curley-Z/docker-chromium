@@ -21,7 +21,7 @@ mkdir -p /config/.XDG "$RUN" /config/.config/labwc /config/chromium-agent 2>/dev
 /usr/bin/selkies session --runtime-dir=/config/.XDG \
   --session="bash /defaults/startwm.sh" --wayland-session="bash /defaults/startwm_wayland.sh" \
   --wm --wm-buttons=minimize,maximize,close \
-  --port=38200 > "$RUN/selkies.log" 2>&1 &
+  --addr=127.0.0.1 --port=38200 > "$RUN/selkies.log" 2>&1 &
 SELKIES_PID=$!
 echo "$SELKIES_PID" > "$RUN/selkies.pid"
 

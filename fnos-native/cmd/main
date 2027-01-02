@@ -230,14 +230,12 @@ ensure_runtime () {
 }
 
 ensure_runtime_perm () {
-    [ -e "$RUNTIME/.perm-ok" ] && return 0
-    log_msg "ensure_runtime_perm: chmod runtime a+rX (first run)..."
-    local d
-    for d in usr opt lib lib64 bin sbin etc; do
-        [ -e "$RUNTIME/$d" ] && chmod -R a+rX "$RUNTIME/$d" 2>/dev/null
-    done
-    chmod a+rX "$RUNTIME"/*.sh 2>/dev/null || true
-    touch "$RUNTIME/.perm-ok" 2>/dev/null || true
+    [ -e "$RUNTIME/.perm-ok2" ] && return 0
+    log_msg "ensure_runtime_perm: chmod -R a+rX runtime (first run)..."
+    # 关键：必须递归放行【整个】运行时（含 runtime 根目录本身），否则非 root 服务连 RootDirectory 的 / 都进不去 → 退出码1
+    chmod a+rX "$HOMEDIR" 2>/dev/null || true
+    chmod -R a+rX "$RUNTIME" 2>/dev/null || true
+    touch "$RUNTIME/.perm-ok2" 2>/dev/null || true
     log_msg "ensure_runtime_perm: done"
 }
 
@@ -293,10 +291,14 @@ start_runtime () {
         -p "User=$RUNAS_UID" -p "Group=$RUNAS_GID" \
         -p PrivateDevices=yes -p PrivateTmp=yes \
         -p ProtectProc=invisible -p ProcSubset=pid \
-        -p ProtectSystem=strict -p ProtectHome=yes \
+        -p ProtectSystem=full -p ProtectHome=yes \
         -p "$bp" \
         /start-native.sh >> "$VARDIR/runtime-boot.log" 2>&1
     for i in $(seq 1 90); do
+        if systemctl is-failed --quiet "$SYSTEMD_UNIT" 2>/dev/null; then
+            log_msg "runtime unit failed early (see runtime-boot.log / selkies.log)"
+            break
+        fi
         if (exec 3<>"/dev/tcp/127.0.0.1/$SELKIES_PORT") 2>/dev/null; then
             exec 3>&- 3<&- 2>/dev/null
             log_msg "selkies ready on $SELKIES_PORT"
